@@ -1,0 +1,5 @@
+# The build context is the repository root, but the image only needs
+# requirements.txt; code and data are mounted at runtime. Excluding everything
+# else keeps builds fast and keeps data/secrets out of the image.
+*
+!requirements.txt

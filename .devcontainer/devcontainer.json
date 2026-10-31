@@ -1,6 +1,10 @@
 {
 	"name": "ADT",
-	"image": "docker.io/steinkfstoter/adt:latest",
+	"build": {
+		"dockerfile": "Dockerfile",
+		"context": "..",
+		"args": { "TORCH_INDEX": "cpu" }
+	},
 	"runArgs": [
 		"--net=host",
 		"--env=DISPLAY",
@@ -14,6 +18,8 @@
 	"workspaceMount": "source=${localWorkspaceFolder},target=/app,type=bind",
 	"workspaceFolder": "/app",
 	"remoteUser": "ubuntu",
+	// The bind-mounted workspace appears root-owned, so trust this path only.
+	"postCreateCommand": "git config --global --add safe.directory /app",
 
 	"customizations": {
 		"vscode": {

@@ -1,0 +1,8 @@
+# Extra Python packages installed on top of the supplied FEniCS image
+# (docker.io/steinkfstoter/adt), which already provides DOLFINx 0.10, gmsh,
+# scifem, scipy, matplotlib, pyvista and pytest.
+# PyTorch is installed separately in .devcontainer/Dockerfile because its
+# wheel index depends on CPU vs. GPU (TORCH_INDEX build argument).
+adios4dolfinx==0.10.0.post1
+pyyaml==6.0.3
+tqdm==4.70.1
