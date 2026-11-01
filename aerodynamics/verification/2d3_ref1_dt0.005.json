@@ -1,0 +1,59 @@
+{
+  "refinement": 1.0,
+  "mesh": {
+    "refinement": 1.0,
+    "obstacle_facets": 64,
+    "wake_size": 0.02,
+    "wake_length": 1.0,
+    "transition_distance": 0.1,
+    "far_size": 0.04,
+    "geometry_order": 2
+  },
+  "cells": 3584,
+  "dofs": 16663,
+  "mpi_ranks": 1,
+  "dt": 0.005,
+  "qoi": {
+    "drag_max": 2.9497043182963303,
+    "time_drag_max": 3.9349999999999383,
+    "lift_max": 0.5173696997748304,
+    "time_lift_max": 5.699999999999901,
+    "pressure_difference_t8": -0.11202240830378096,
+    "lift_max_surface": 0.5163920308919294
+  },
+  "case": "2d3",
+  "wall_time": 282.31144705800034,
+  "assessment": {
+    "drag_max": {
+      "value": 2.9497043182963303,
+      "reference": 2.950921575,
+      "range": [
+        2.93,
+        2.97
+      ],
+      "relative_error": -0.00041250052660918307,
+      "pass": true
+    },
+    "lift_max": {
+      "value": 0.5173696997748304,
+      "reference": 0.47795,
+      "range": [
+        0.47,
+        0.49
+      ],
+      "relative_error": 0.08247661842207427,
+      "pass": false
+    },
+    "pressure_difference_t8": {
+      "value": -0.11202240830378096,
+      "reference": -0.1116,
+      "range": [
+        -0.115,
+        -0.105
+      ],
+      "relative_error": -0.003785020643198547,
+      "pass": true
+    }
+  },
+  "pass": false
+}

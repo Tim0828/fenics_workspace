@@ -1,52 +1,78 @@
 # Aerodynamic PINN data
 
-`generate_pinn_data.py` runs a steady or transient incompressible Navier–Stokes case
-based on `fenics_tutorial_04.py` and writes one compressed `.npz` archive per
-parameter combination. The archive contains velocity, pressure, velocity
-gradients, boundary samples, initial-condition samples, snapshot times, mesh
-coordinates, uniformly sampled interior collocation points, and derived
-drag, lift, and obstacle-surface pressure coefficients. These aerodynamic
-quantities are postprocessed from the FEM fields; they are not PINN targets.
+FEM reference solutions for 2-D incompressible flow past a cylinder in a
+channel, used to train and validate a PINN. See `dev_plan.md` for the overall
+plan. Run everything from the repository root.
 
-Generate a parameter sweep:
+| Module | Purpose |
+|---|---|
+| `geometry.py` | Channel geometry, Gmsh mesh with refinement fields, curved (P2) obstacle, boundary tags from physical groups |
+| `solver.py` | Taylor–Hood Navier–Stokes solver: steady Newton with continuation, BDF2 time stepping, surface and volume forces, MPI-safe point evaluation |
+| `benchmarks.py` | DFG 2D-1 / 2D-2 / 2D-3 verification runs and convergence report |
+| `generate_pinn_data.py` | Writes one `.npz` archive per case |
+| `verification/` | Benchmark results and `CONVERGENCE.md` |
+
+## Conventions
+
+- Pressure is kinematic (`p/rho`); there is no density parameter.
+- Viscous term in gradient form, so the outlet condition is do-nothing,
+  `(-p I + nu grad u) n = 0`, as in the DFG benchmark. A PINN outlet loss must
+  use the same condition.
+- Force coefficients `C = 2 F / (U_mean^2 D)`. Totals are volume-integral
+  (reaction) forces, which converge faster than the surface integral; the
+  surface integral supplies the pressure / viscous split.
+- `C_p` uses the pressure at the inlet centreline `(0, H/2)` as `p_inf`.
+- Transient runs start from rest with a `sin(pi t / 2 T_r)` inflow ramp, so
+  the initial and boundary data are compatible. Velocity and pressure are both
+  at `t_{n+1}`.
+- The regime follows from `Re = U_mean D / nu`: steady below `--critical-re`,
+  transient otherwise. The default 45 is provisional until the onset in this
+  channel has been determined (plan §5).
+
+## Tests and verification
 
 ```bash
-python tutorials/aerodynamics/generate_pinn_data.py \
-  --obstacle-radius 0.04 0.05 0.06 \
-  --inflow-speed 0.8 1.0 1.2 \
-  --final-time 2.5 \
-  --output tutorials/aerodynamics/data
+python -m pytest aerodynamics/tests
+python -m aerodynamics.benchmarks 2d1 --refinement 1 2 3
+python -m aerodynamics.benchmarks 2d3 --refinement 1 --dt 0.0025 0.00125
+python -m aerodynamics.benchmarks 2d2 --refinement 1 --dt 0.0025 --final-time 15
+python -m aerodynamics.benchmarks --report   # writes verification/CONVERGENCE.md
 ```
 
-For a steady reference case:
+## Generating data
 
 ```bash
-python aerodynamics/generate_pinn_data.py \
-  --mode steady --inflow-speed 0.8 1.0 1.2 \
-  --output aerodynamics/steady_data
+# Steady, Re = 20 (DFG 2D-1)
+python -m aerodynamics.generate_pinn_data --inflow-speed 0.2 --output data/steady
+
+# Sweep; each (radius, speed) pair is one case, regime chosen per case
+python -m aerodynamics.generate_pinn_data \
+  --obstacle-radius 0.04 0.05 0.06 --inflow-speed 0.2 0.5 1.0 \
+  --output data/sweep
+
+# In parallel (one mesh distributed over ranks; rank 0 writes)
+mpirun -n 4 python -m aerodynamics.generate_pinn_data --inflow-speed 1.0
 ```
 
-Use an existing Gmsh mesh instead:
+Transient cases store snapshots from `--record-start` on, every
+`--save-every` steps, plus the `t = 0` initial condition and the final step.
+The force history is stored for every step, with its own time array.
 
-```bash
-python tutorials/aerodynamics/generate_pinn_data.py \
-  --mesh path/to/mesh.msh --output tutorials/aerodynamics/data
-```
+The archive layout is defined in `generate_pinn_data.SCHEMA` (key, shape,
+dtype, units, description), and `tests/test_generate_pinn_data.py` checks it.
+Main points:
 
-The imported mesh must use boundary geometry compatible with the default
-channel convention: inlet at `x=0`, outlet at `x=2.2`, walls at `y=0` and
-`y=0.41`, and a circular obstacle centered at `(0.2, 0.2)`. For other
-geometries, adapt `mark_boundaries`.
+- All fields (`velocity`, `pressure`, `velocity_gradient`, `vorticity`) are
+  evaluated at the same points, `coordinates`, for every `snapshot_times`.
+- Boundary samples lie on the exact geometry and carry outward normals and
+  labels (`1` inlet, `2` outlet, `3` walls, `4` obstacle). `boundary_velocity`
+  is the Dirichlet target and is NaN on the outlet, whose target is the zero
+  `boundary_traction`. `boundary_pressure` is the FEM pressure.
+- `metadata` is a JSON string with the parameters, Reynolds number,
+  nondimensional scales, mesh settings and hash, git commit and versions.
+- Arrays are in the dimensional DFG units. Nondimensionalisation happens in
+  the extraction stage (plan §3).
 
-The main arrays have shapes `velocity: (time, points, 2)`,
-`pressure: (time, pressure_points)`, and
-`velocity_gradient: (time, gradient_points, 2, 2)`. The corresponding
-`coordinates` and `gradient_coordinates` arrays identify those points.
-`boundary_coordinates` and `boundary_labels` identify boundary samples
-(`1=inlet`, `2=outlet`, `3=walls`, `4=obstacle`). `collocation_points` are
-rejected-sample points guaranteed to lie inside the fluid mesh. `drag` and
-`lift` and `surface_pressure_coefficient` are derived validation quantities.
-`boundary_velocity` and `boundary_pressure` provide field boundary targets.
-For transient cases, `initial_velocity` and `initial_pressure` provide the
-initial-condition targets. The PINN should take field variables as outputs
-and derive drag, lift, and pressure integrals from those fields.
+The `--mesh` option of the previous version has been removed. Boundary tags
+now come from Gmsh physical groups created together with the geometry (defect
+D11).

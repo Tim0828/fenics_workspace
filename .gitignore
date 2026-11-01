@@ -10,3 +10,4 @@ venv/
 # Project specific
 *.png
 *.bp
+*.npz

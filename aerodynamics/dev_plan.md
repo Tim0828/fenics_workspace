@@ -27,14 +27,15 @@ already normalises this way.
 #### Conventions (fix these before writing any more code)
 
 - **Pressure is kinematic** (\(p/\rho\)), because the weak form has no
-  \(\rho\). At present `--density` only rescales \(C_D\), \(C_L\) and \(C_p\).
-  Either remove it or carry it consistently through the residual, the stress
-  and the normalisation.
-- **Outlet condition.** The weak form uses the symmetric-gradient viscous
-  term. Its natural boundary condition is therefore the traction-free
-  condition \((-pI+2\nu\,\varepsilon(u))n=0\), not "\(p=0\)" and not the
-  do-nothing condition \((-pI+\nu\nabla u)n=0\). The PINN outlet loss must
-  enforce the same condition.
+  \(\rho\). *Done:* `--density` has been removed.
+- **Outlet condition.** *Decided:* the weak form uses the gradient (Laplace)
+  viscous term \(\nu\nabla u:\nabla v\), so its natural boundary condition
+  is the do-nothing condition \((-pI+\nu\nabla u)n=0\). This is the
+  condition of the DFG benchmark, and Poiseuille flow satisfies it exactly
+  (the traction-free condition \((-pI+2\nu\,\varepsilon(u))n=0\) of the
+  symmetric form does not, because of the shear term). The symmetric form
+  remains available as `viscous_form="symmetric"`. The PINN outlet loss must
+  enforce the do-nothing condition.
 - **Pressure gauge.** The outlet condition fixes the pressure level. \(C_p\)
   needs an explicit reference pressure \(p_\infty\) (for example the mean
   inlet-centreline pressure, or the outlet value). Record which one is used.
@@ -251,7 +252,7 @@ Losses:
   - Inlet velocity, and no-slip on the walls and the obstacle. These are
     preferably hard constraints (§1); if soft, use separate terms per
     boundary type.
-  - Outlet: \(\big\|(-pI + \tfrac{2}{Re}\varepsilon(u))n\big\|^2\), which
+  - Outlet: \(\big\|(-pI + \tfrac{1}{Re}\nabla u)\,n\big\|^2\), which
     matches the FEM natural boundary condition.
 - **Initial condition:** \(\mathcal L_i\), for transient runs only. It must
   be consistent with the ramped inflow.
