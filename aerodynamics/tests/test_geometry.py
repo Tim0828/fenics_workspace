@@ -83,3 +83,38 @@ def test_circle_mesh_is_unchanged_by_shape_support():
     from aerodynamics.geometry import PRODUCTION_MESH
     mesh, _, _ = build_mesh(ChannelGeometry(), PRODUCTION_MESH)
     assert mesh.topology.index_map(2).size_global == 3584
+
+
+def test_sharp_corner_gives_no_inverted_cells():
+    # Regression: the spline overshot the NACA trailing edge and curvature
+    # sizing produced a folded P2 cell there (min det J < 0), which broke the
+    # discrete mass balance. First NACA shape of the seed-2024 mesh check.
+    from aerodynamics.geometry import (INLET, OUTLET, PRODUCTION_MESH,
+                                       min_jacobian_determinant)
+    from aerodynamics.shapes import FAMILIES, random_shape
+    from aerodynamics.solver import ChannelFlow
+    rng = np.random.default_rng(2024)
+    for family in FAMILIES:
+        shapes = [random_shape(rng, family=family) for _ in range(2)]
+        if family == "naca":
+            break
+    geometry = ChannelGeometry(shape=shapes[0])
+    mesh, _, facet_tags = build_mesh(geometry, PRODUCTION_MESH)
+    assert min_jacobian_determinant(mesh) > 0
+    flow = ChannelFlow(mesh, facet_tags, geometry, 1e-3, 0.39)
+    flow.solve_steady(0.39)
+    inflow = flow.flux(INLET)
+    assert abs(inflow + flow.flux(OUTLET)) < 1e-10 * abs(inflow)
+
+
+def test_min_jacobian_determinant_detects_inverted_cells(dfg_mesh):
+    from aerodynamics.geometry import min_jacobian_determinant
+    _, mesh, _, _ = dfg_mesh
+    assert min_jacobian_determinant(mesh) > 0
+    x = mesh.geometry.x
+    original = x.copy()
+    x[:, 0] *= -1  # mirroring reverses every cell's orientation
+    try:
+        assert min_jacobian_determinant(mesh) < 0
+    finally:
+        x[:] = original

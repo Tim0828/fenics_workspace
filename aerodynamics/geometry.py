@@ -16,9 +16,11 @@ import hashlib
 import json
 from dataclasses import dataclass, field
 
+import basix
 import gmsh
 import numpy as np
-from dolfinx import io
+import ufl
+from dolfinx import fem, io
 from mpi4py import MPI
 
 from aerodynamics.shapes import Shape, resample_adaptive
@@ -220,8 +222,10 @@ def _add_shape(shape: Shape, spacing: float) -> list[tuple[int, int]]:
     """Add the shape's curves to the OCC model; return their surfaces.
 
     Each closed curve becomes interpolating splines through points about
-    ``spacing`` apart, split at the sharp corners (one periodic spline if
-    there are none).
+    ``spacing`` apart (one periodic spline if there are no sharp corners).
+    At a corner the spline would overshoot the tip, and curvature-based
+    sizing would then create a folded sliver cell; so the first and last
+    segment of every piece between corners is a straight line.
     """
     surfaces = []
     for curve, corners in zip(shape.curves, shape.corners):
@@ -235,10 +239,31 @@ def _add_shape(shape: Shape, spacing: float) -> list[tuple[int, int]]:
                 end = corners[(k + 1) % len(corners)]
                 stop = end if end > start else end + len(tags)
                 piece = [tags[i % len(tags)] for i in range(start, stop + 1)]
-                splines.append(gmsh.model.occ.addSpline(piece))
+                if len(piece) < 5:
+                    splines += [gmsh.model.occ.addLine(a, b)
+                                for a, b in zip(piece[:-1], piece[1:])]
+                    continue
+                splines.append(gmsh.model.occ.addLine(piece[0], piece[1]))
+                splines.append(gmsh.model.occ.addSpline(piece[1:-1]))
+                splines.append(gmsh.model.occ.addLine(piece[-2], piece[-1]))
         loop = gmsh.model.occ.addCurveLoop(splines)
         surfaces.append((2, gmsh.model.occ.addPlaneSurface([loop])))
     return surfaces
+
+
+def min_jacobian_determinant(mesh) -> float:
+    """Smallest Jacobian determinant of the cell maps (global over ranks).
+
+    Sampled at the vertices, edge midpoints and centroid of every cell, which
+    is where a curved (P2) triangle folds over first. A value <= 0 means an
+    inverted cell.
+    """
+    reference = np.vstack((basix.geometry(basix.CellType.triangle),
+                           [[0.5, 0.0], [0.5, 0.5], [0.0, 0.5], [1 / 3, 1 / 3]]))
+    expression = fem.Expression(ufl.JacobianDeterminant(mesh), reference)
+    cells = np.arange(mesh.topology.index_map(2).size_local, dtype=np.int32)
+    local = expression.eval(mesh, cells).min() if len(cells) else np.inf
+    return mesh.comm.allreduce(float(local), op=MPI.MIN)
 
 
 def build_mesh(geometry: ChannelGeometry = ChannelGeometry(),
@@ -286,4 +311,7 @@ def build_mesh(geometry: ChannelGeometry = ChannelGeometry(),
         mesh_data = io.gmsh.model_to_mesh(gmsh.model, comm, model_rank, gdim=2)
     finally:
         gmsh.finalize()
+    # An inverted (folded) curved cell breaks the discrete mass balance.
+    if (det := min_jacobian_determinant(mesh_data.mesh)) <= 0:
+        raise RuntimeError(f"Mesh has inverted cells (min det J = {det:.2e})")
     return mesh_data.mesh, mesh_data.cell_tags, mesh_data.facet_tags
