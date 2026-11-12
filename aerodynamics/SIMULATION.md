@@ -395,10 +395,12 @@ aerodynamics/
 - `critical_reynolds`: $Re_c$ by linear interpolation of $\sigma(Re)$
   between the two runs that bracket $\sigma = 0$ (a Hopf bifurcation), with a
   quadratic fit through neighbouring runs as a cross-check.
-- `report`: re-fits the stored histories, tabulates $\sigma$ and $St$ per
-  refinement and time step, and extrapolates $Re_c$ to $\Delta t\to0$
-  assuming second order. Result: $Re_c \approx 49$; the time step changes
-  it by about 0.7 at $\Delta t = 0.05\,D/U$, the mesh by less than 0.1.
+- `report`: re-fits the stored histories in memory (`--refit` also rewrites
+  the run files), tabulates $\sigma$ and $St$ per refinement, time step and
+  perturbation amplitude, and extrapolates $Re_c$ to $\Delta t\to0$.
+  Result: $Re_c \approx 49.0$ for a second-order time error (49.3 for first
+  order; the order is not verified). Relative to $\Delta t\to0$, the time step
+  $0.05\,D/U$ lowers $Re_c$ by about 0.7; the mesh changes it by less than 0.1.
 
 **`generate_pinn_data.py`**
 

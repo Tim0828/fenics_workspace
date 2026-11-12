@@ -68,7 +68,8 @@ SCHEMA = {
 }
 TRANSIENT_ONLY = ("initial_velocity", "initial_pressure")
 # Shedding onset of the DFG cylinder in this channel (plan §1.2), extrapolated
-# to dt -> 0; the mesh changes it by < 0.1. See verification/onset/ONSET.md.
+# to dt -> 0: 49.0 for a second-order time error, 49.3 for first order; the
+# mesh changes it by < 0.1. See verification/onset/ONSET.md.
 CRITICAL_RE = 49.0
 PRESSURE_REFERENCE = "pressure at the inlet centreline (0, H/2), same time"
 

@@ -91,7 +91,9 @@ What is left now that the scope is steady flow:
    flow changes sign at \(Re_c = 48.32\) (refinement 1) and 48.36
    (refinement 2) for \(\Delta t = 0.05\,D/U\), and at 48.83 for
    \(\Delta t = 0.025\,D/U\). The time step matters more than the mesh;
-   extrapolated to \(\Delta t\to0\) (second order), \(Re_c \approx 49\).
+   extrapolated to \(\Delta t\to0\), \(Re_c \approx 49.0\) for a
+   second-order time error (BDF2; the order is not verified) or 49.3 for a
+   first-order one.
    The training range therefore ends at about \(Re = 39\). See
    `verification/onset/ONSET.md`.
 3. **Regenerate** `verification/CONVERGENCE.md` and drop the 2D-2 / 2D-3 pass

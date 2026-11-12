@@ -14,12 +14,11 @@
       50.0
     ],
     "slope": 0.009314840006113465,
-    "critical_reynolds_quadratic": 48.22985708678756,
+    "critical_reynolds_quadratic": 48.22743573916584,
     "quadratic_points": [
       40.0,
       45.0,
-      50.0,
-      55.0
+      50.0
     ]
   },
   "refinement_2_dt_0.05": {
@@ -36,6 +35,7 @@
       0.025,
       0.05
     ],
-    "assumed_order": 2
+    "assumed_order": 2,
+    "first_order": 49.33208373802441
   }
 }
