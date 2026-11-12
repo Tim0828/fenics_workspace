@@ -232,6 +232,8 @@ def generate(output: Path, log=print):
         # Anything else (disk full, interrupt) would leave the other ranks
         # waiting in the barrier forever: stop the whole job instead. The
         # finished cases are kept, so the run can be restarted.
+        if comm.size == 1:
+            raise
         traceback.print_exc()
         sys.stderr.flush()
         comm.Abort(1)
@@ -244,8 +246,10 @@ def merge(output: Path) -> dict:
     config = json.loads((output / "dataset.json").read_text())
     manifest = json.loads((output / "manifest.json").read_text())
     grid = Grid(**config["grid"])
-    # Start from scratch: shards of an earlier merge must not survive.
-    shutil.rmtree(output / "shards", ignore_errors=True)
+    # Build into shards.tmp and swap it in at the end, so shards of an earlier
+    # merge never survive and a failed merge leaves the previous ones intact.
+    building = output / "shards.tmp"
+    shutil.rmtree(building, ignore_errors=True)
     records = []
     for spec in manifest:
         path = output / "cases" / f"{spec['id']}.json"
@@ -258,7 +262,7 @@ def merge(output: Path) -> dict:
             r["split"] == split and r["status"] != "ok" for r in records)}
         if not selected:
             continue
-        directory = output / "shards" / split
+        directory = building / split
         directory.mkdir(parents=True, exist_ok=True)
         sdf = np.lib.format.open_memmap(
             directory / "sdf.npy", mode="w+", dtype=config["sdf_dtype"],
@@ -277,6 +281,9 @@ def merge(output: Path) -> dict:
         if fields is not None:
             fields.flush()
         _write_json(directory / "cases.json", selected)
+    building.mkdir(exist_ok=True)
+    shutil.rmtree(output / "shards", ignore_errors=True)
+    os.replace(building, output / "shards")
     failures = [{k: r.get(k) for k in ("id", "split", "status", "error")}
                 for r in records if r["status"] != "ok"]
     _write_json(output / "merge_summary.json",
