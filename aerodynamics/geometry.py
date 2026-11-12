@@ -45,10 +45,17 @@ class ChannelGeometry:
     obstacle_x: float = 0.2
     obstacle_y: float = 0.2
     obstacle_radius: float = 0.05
+    # Fixed length for Re and the force coefficients, independent of the
+    # obstacle so that they stay comparable while the shape changes. It equals
+    # the DFG cylinder diameter.
+    reference_length: float = 0.1
     shape: Shape | None = field(default=None, compare=False)
 
     @property
     def diameter(self) -> float:
+        """Diameter of the circular obstacle (not defined for a shape)."""
+        if self.shape is not None:
+            raise ValueError("A shape has no diameter; use reference_length")
         return 2.0 * self.obstacle_radius
 
     @property

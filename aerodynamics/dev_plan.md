@@ -151,7 +151,8 @@ used to reject bad samples):
 
 **Normalisation.** Change \(Re\) and the force coefficients in the code from
 the obstacle diameter to the fixed \(L_\text{ref}\) (§0). For the DFG
-cylinder both are 0.1, so the verification results do not change.
+cylinder both are 0.1, so the verification results do not change. *Done:*
+`ChannelGeometry.reference_length`.
 
 **Tests:** round trip SDF → mesh → tags for each shape family; total
 obstacle length close to the contour length; several-body shapes get all

@@ -92,7 +92,7 @@ def run(reynolds: float, refinement: float, dt_hat: float, final_time_hat: float
         amplitude: float = DEFAULT_AMPLITUDE) -> tuple[dict, dict]:
     geometry = ChannelGeometry()
     mesh, _, facet_tags = build_mesh(geometry, MeshSettings(refinement=refinement))
-    speed = reynolds * VISCOSITY / geometry.diameter
+    speed = reynolds * VISCOSITY / geometry.reference_length
     scale = geometry.diameter / speed  # convective time unit
     flow = ChannelFlow(mesh, facet_tags, geometry, VISCOSITY, speed)
     solve = flow.solve_steady(speed)

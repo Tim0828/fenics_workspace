@@ -20,14 +20,16 @@ discretisation and code structure. Run everything from the repository root.
 - Viscous term in gradient form, so the outlet condition is do-nothing,
   `(-p I + nu grad u) n = 0`, as in the DFG benchmark. A PINN outlet loss must
   use the same condition.
-- Force coefficients `C = 2 F / (U_mean^2 D)`. Totals are volume-integral
+- Force coefficients `C = 2 F / (U_mean^2 L_ref)` and `Re = U_mean L_ref / nu`
+  with the fixed reference length `L_ref = 0.1` (the DFG cylinder diameter),
+  so they stay comparable when the obstacle changes. Totals are volume-integral
   (reaction) forces, which converge faster than the surface integral; the
   surface integral supplies the pressure / viscous split.
 - `C_p` uses the pressure at the inlet centreline `(0, H/2)` as `p_inf`.
 - Transient runs start from rest with a `sin(pi t / 2 T_r)` inflow ramp, so
   the initial and boundary data are compatible. Velocity and pressure are both
   at `t_{n+1}`.
-- The regime follows from `Re = U_mean D / nu`: steady below `--critical-re`,
+- The regime follows from `Re`: steady below `--critical-re`,
   transient otherwise. The default 49.0 is the measured shedding onset of the
   DFG cylinder in this channel (`verification/onset/ONSET.md`).
 

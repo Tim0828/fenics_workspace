@@ -8,7 +8,8 @@ Conventions (see dev_plan.md, section 0):
   in the DFG benchmark. A Poiseuille flow satisfies it exactly. The symmetric
   form (traction-free outlet) is available as ``viscous_form="symmetric"``.
 * The pressure level is fixed by the outlet condition (p ~ 0 there).
-* Coefficients use C = 2 F / (U_ref^2 D).
+* Coefficients use C = 2 F / (U_ref^2 L_ref), with the fixed reference length
+  ``geometry.reference_length`` (the DFG cylinder diameter).
 
 Time stepping is BDF2 (backward Euler for the first step) with the
 convecting velocity extrapolated to t_{n+1}. Velocity and pressure are both
@@ -389,7 +390,7 @@ class ChannelFlow:
             raise ValueError("No obstacle in this geometry")
         if self._force_forms is None:
             self._build_force_forms()
-        scale = 2.0 / (self.reference_speed ** 2 * self.geometry.diameter)
+        scale = 2.0 / (self.reference_speed ** 2 * self.geometry.reference_length)
         values = {k: scale * self._assemble(f) for k, f in self._force_forms.items()}
         if self._steps_taken > 0:
             volume = self._last_volume_force

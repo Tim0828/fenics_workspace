@@ -28,7 +28,8 @@ benchmark.
 | $r$, $D=2r$ | obstacle radius, diameter | 0.05, 0.1 | `.obstacle_radius`, `.diameter` |
 | $\nu$ | kinematic viscosity | $10^{-3}$ | `viscosity` |
 | $\bar U$ | mean inflow speed (reference speed) | case dependent | `reference_speed`, `--inflow-speed` |
-| $Re = \bar U D/\nu$ | Reynolds number | 20 (2D-1), 100 (2D-2) | `reynolds_number()` |
+| $L_\text{ref}$ | reference length for $Re$ and force coefficients, fixed while the shape changes | 0.1 ($=D$ of the DFG cylinder) | `.reference_length` |
+| $Re = \bar U L_\text{ref}/\nu$ | Reynolds number | 20 (2D-1), 100 (2D-2) | `reynolds_number()` |
 
 The fluid domain is $\Omega = (0,L)\times(0,H) \setminus \overline{B_r(x_c,y_c)}$.
 Its boundary is split into the inlet $\Gamma_\text{in}$ ($x=0$), the outlet
@@ -104,7 +105,7 @@ nondimensional form.
 ### 2.3 Nondimensional form
 
 The data generator records the scales; nondimensionalisation itself happens in
-the PINN pipeline. With length $D$, velocity $\bar U$, time $D/\bar U$ and
+the PINN pipeline. With length $L_\text{ref}$, velocity $\bar U$, time $L_\text{ref}/\bar U$ and
 pressure $\bar U^2$:
 
 $$
@@ -251,7 +252,7 @@ Force on the obstacle (per unit depth, kinematic):
 $$
 \mathbf F = -\int_{\Gamma_\text{obs}} \boldsymbol\sigma(\mathbf u,p)\,\mathbf n\,ds,
 \qquad
-C_D = \frac{2F_x}{\bar U^2 D},\quad C_L = \frac{2F_y}{\bar U^2 D}.
+C_D = \frac{2F_x}{\bar U^2 L_\text{ref}},\quad C_L = \frac{2F_y}{\bar U^2 L_\text{ref}}.
 $$
 
 The minus sign is there because $\mathbf n$ points out of the fluid. In 2D-3

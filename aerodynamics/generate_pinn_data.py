@@ -75,7 +75,7 @@ PRESSURE_REFERENCE = "pressure at the inlet centreline (0, H/2), same time"
 
 
 def reynolds_number(geometry: ChannelGeometry, speed: float, viscosity: float):
-    return speed * geometry.diameter / viscosity
+    return speed * geometry.reference_length / viscosity
 
 
 def field_points(flow: ChannelFlow) -> np.ndarray:
@@ -288,12 +288,13 @@ def solve_case(geometry: ChannelGeometry, mesh_settings: MeshSettings,
         "mesh": {**mesh_settings.as_dict(), "hash": mesh_hash(geometry, mesh_settings),
                  "cells": mesh.topology.index_map(2).size_global},
         "reynolds_number": reynolds_number(geometry, speed, params["viscosity"]),
-        "scales": {"length": geometry.diameter, "velocity": speed,
-                   "time": geometry.diameter / speed, "pressure": speed ** 2},
+        "scales": {"length": geometry.reference_length, "velocity": speed,
+                   "time": geometry.reference_length / speed,
+                   "pressure": speed ** 2},
         "units": "dimensional (DFG benchmark units); pressure is kinematic p/rho",
         "outlet_condition": "do-nothing: (-p I + nu grad(u)) n = 0",
         "pressure_reference": PRESSURE_REFERENCE,
-        "force_coefficients": "C = 2 F / (U_mean^2 D); totals from the volume "
+        "force_coefficients": "C = 2 F / (U_mean^2 L_ref); totals from the volume "
                               "(reaction) integral",
         "boundary_labels": FACET_TAG_NAMES,
         **_provenance(),

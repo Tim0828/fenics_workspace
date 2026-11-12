@@ -105,3 +105,24 @@ def test_point_evaluator(dfg_mesh):
     exact = 2 * points[:, 0] - points[:, 1]
     assert np.allclose(values[:-1], exact[:-1], atol=1e-12)
     assert np.isnan(values[-1])  # outside the domain
+
+
+def test_force_coefficients_use_the_reference_length(dfg_mesh):
+    import dataclasses
+    geometry, mesh, _, facet_tags = dfg_mesh
+    coefficients = []
+    for length in (0.1, 0.2):
+        g = dataclasses.replace(geometry, reference_length=length)
+        flow = ChannelFlow(mesh, facet_tags, g, 1e-3, 0.2)
+        flow.solve_steady(0.2)
+        coefficients.append(flow.forces().drag_volume)
+    assert coefficients[1] == pytest.approx(coefficients[0] / 2, rel=1e-10)
+
+
+def test_shape_geometry_has_no_diameter():
+    from aerodynamics.geometry import ChannelGeometry
+    from aerodynamics.shapes import superellipse
+    geometry = ChannelGeometry(shape=superellipse((0.3, 0.2), 0.05, 0.03))
+    with pytest.raises(ValueError):
+        geometry.diameter
+    assert geometry.reference_length == 0.1
