@@ -2,7 +2,8 @@
 
 FEM reference solutions for 2-D incompressible flow past a cylinder in a
 channel, used to train and validate a PINN. See `dev_plan.md` for the overall
-plan. Run everything from the repository root.
+plan and [SIMULATION.md](SIMULATION.md) for the equations, boundary conditions,
+discretisation and code structure. Run everything from the repository root.
 
 | Module | Purpose |
 |---|---|
