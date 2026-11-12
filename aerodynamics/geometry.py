@@ -215,7 +215,10 @@ def _add_size_fields(geometry: ChannelGeometry, settings: MeshSettings,
         # number of facets per full turn as the DFG circle.
         gmsh.option.setNumber("Mesh.MeshSizeFromCurvature",
                               settings.obstacle_facets)
-        gmsh.option.setNumber("Mesh.MeshSizeMin", h_obstacle / 10)
+        # Union junctions are contour-rounded over ~1 mm; the floor must let
+        # curvature sizing resolve that bend, or the curved boundary edge
+        # folds its cell (h / 10 did for 1 of 60 random unions).
+        gmsh.option.setNumber("Mesh.MeshSizeMin", h_obstacle / 20)
 
 
 def _add_shape(shape: Shape, spacing: float) -> list[tuple[int, int]]:

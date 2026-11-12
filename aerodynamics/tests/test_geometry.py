@@ -118,3 +118,16 @@ def test_min_jacobian_determinant_detects_inverted_cells(dfg_mesh):
         assert min_jacobian_determinant(mesh) < 0
     finally:
         x[:] = original
+
+
+def test_rounded_union_junction_gives_no_inverted_cells():
+    # Regression: at a contour-rounded union junction the minimum mesh size
+    # (h / 10) kept the boundary edges too long for the bend and a curved
+    # edge folded its cell. Last shape of seed 31, two shapes per family.
+    from aerodynamics.geometry import PRODUCTION_MESH, min_jacobian_determinant
+    from aerodynamics.shapes import FAMILIES, random_shape
+    rng = np.random.default_rng(31)
+    for family in FAMILIES:
+        shapes = [random_shape(rng, family=family) for _ in range(2)]
+    mesh, _, _ = build_mesh(ChannelGeometry(shape=shapes[-1]), PRODUCTION_MESH)
+    assert min_jacobian_determinant(mesh) > 0
