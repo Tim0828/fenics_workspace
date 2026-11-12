@@ -28,6 +28,7 @@ from dataclasses import dataclass, field
 import contourpy
 import numpy as np
 from matplotlib.path import Path as MplPath
+from scipy.spatial import cKDTree
 
 # Polyline resolution used to describe shapes (points per curve, roughly).
 CURVE_POINTS = 400
@@ -252,16 +253,38 @@ def inside(shape: Shape, points: np.ndarray) -> np.ndarray:
     return result
 
 
-def signed_distance(shape: Shape, points: np.ndarray,
-                    chunk: int = 4096) -> np.ndarray:
-    """Exact signed distance to the shape boundary: positive in the fluid."""
+def signed_distance(shape: Shape, points: np.ndarray, sample: float = 2e-4,
+                    candidates: int = 16, chunk: int = 65536) -> np.ndarray:
+    """Signed distance to the shape boundary: positive in the fluid.
+
+    The boundary segments are sampled every ``sample`` (with their segment
+    index); a KD-tree gives the ``candidates`` nearest samples of each point,
+    and the distance is computed exactly to their segments. This is exact
+    unless all candidates miss the nearest segment, in which case the error
+    is at most ``sample / 2``.
+    """
     points = np.asarray(points, dtype=float)
     a = np.vstack(shape.curves)
     b = np.vstack([np.roll(c, -1, axis=0) for c in shape.curves])
+    counts = np.maximum(np.ceil(np.linalg.norm(b - a, axis=1) / sample), 1).astype(int)
+    segment = np.repeat(np.arange(len(a)), counts)
+    t = (np.arange(counts.sum()) - np.repeat(np.cumsum(counts) - counts, counts)
+         + 0.5) / np.repeat(counts, counts)
+    samples = a[segment] + t[:, None] * (b - a)[segment]
+    tree = cKDTree(samples)
+    k = min(candidates, len(samples))
     distance = np.empty(len(points))
     for start in range(0, len(points), chunk):
-        sl = slice(start, start + chunk)
-        distance[sl] = _segment_distance(points[sl], a, b)
+        p = points[start:start + chunk]
+        _, nearest = tree.query(p, k=k)
+        seg = segment[nearest.reshape(len(p), k)]
+        pa = p[:, None, :] - a[seg]
+        ab = (b - a)[seg]
+        along = np.clip(np.sum(pa * ab, axis=2)
+                        / np.maximum(np.sum(ab * ab, axis=2), 1e-300), 0.0, 1.0)
+        offset = pa - along[..., None] * ab
+        distance[start:start + chunk] = np.sqrt(np.min(np.sum(offset ** 2, axis=2),
+                                                       axis=1))
     return np.where(inside(shape, points), -distance, distance)
 
 

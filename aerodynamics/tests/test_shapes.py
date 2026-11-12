@@ -73,3 +73,17 @@ def test_random_shapes_are_valid(family):
     shape = shapes.random_shape(rng, family=family)
     assert shape.family == family
     assert check_shape(shape) == []
+
+
+@pytest.mark.parametrize("family", ["naca", "union"])
+def test_signed_distance_matches_brute_force(family):
+    rng = np.random.default_rng(8)
+    shape = shapes.random_shape(rng, family=family)
+    lower, upper = shape.bounding_box
+    points = rng.uniform(lower - 0.05, upper + 0.05, size=(5000, 2))
+    a = np.vstack(shape.curves)
+    b = np.vstack([np.roll(c, -1, axis=0) for c in shape.curves])
+    brute = shapes._segment_distance(points, a, b)
+    fast = shapes.signed_distance(shape, points)
+    assert np.allclose(np.abs(fast), brute, atol=1e-12)
+    assert np.array_equal(fast < 0, shapes.inside(shape, points))
