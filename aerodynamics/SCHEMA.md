@@ -5,7 +5,7 @@ one directory:
 
 ```
 <output>/
-├── dataset.json          all settings (grid, Re range, mesh, shape rules, QA thresholds, seeds, dtype)
+├── dataset.json          all settings (grid, Re range, mesh, shape rules, QA thresholds, seeds, dtypes)
 ├── manifest.json         one entry per case: id, family, seed, labelled, reynolds, split
 ├── cases/                generation output, one pair per case
 │   ├── case_000000.npz   arrays of the case (written first)
@@ -28,7 +28,10 @@ physics stage).
 All arrays use the node-centred grid of `dataset.json["grid"]`: `nx` × `ny`
 nodes on `[0, length] × [0, height]`, including the boundary nodes. Index
 `[j, i]` is the node at `x_i = i · length / (nx − 1)`, `y_j = j · height / (ny − 1)`.
-The dtype is `dataset.json["dtype"]` (default `float16`).
+The SDF is stored as `dataset.json["sdf_dtype"]` (default `float16`) and the
+fields as `dataset.json["field_dtype"]` (default `float32`: at Re ≈ 1,
+`p / U²` is O(10–100), where float16 steps are as large as the pressure
+change over one grid cell).
 
 | Array | Shape | Units | Content |
 |---|---|---|---|

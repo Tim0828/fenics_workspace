@@ -146,11 +146,14 @@ written to `data/` in the repository (ignored by git).
 
    The defaults are 1000 labelled + 50 high-Re + 5000 unlabelled cases on a
    1024 × 192 grid. Rough estimate from laptop timings: ~8 s per labelled and
-   ~2 s per unlabelled case per core, i.e. ~40 min on 8 cores, and ~6 GB of
-   disk for `cases/` plus `shards/`.
+   ~2 s per unlabelled case per core, i.e. ~40 min on 8 cores, and ~9 GB of
+   disk for `cases/` plus `shards/` (fields in float32, SDF in float16).
 
-6. **Restart after an interruption:** the run skips finished cases, so
-   remove the stopped container and start the same command again:
+6. **Restart after an interruption:** the run skips finished cases (those
+   with a `cases/<id>.json`; cases that failed or were rejected count as
+   finished and are not retried). Remove the stopped container and start the
+   same command again. If one process dies, the whole MPI job stops, so check
+   the end of `docker logs datagen` for the cause first:
 
    ```bash
    docker rm datagen
@@ -164,5 +167,7 @@ written to `data/` in the repository (ignored by git).
    docker compose run --rm train python -m aerodynamics.dataset merge --output data/v1
    ```
 
-Files are written as the container user (uid 1000); see
+`data/` must be writable by the container user (uid 1000): on the
+workstation, `mkdir -p data` before the first run as a user with uid 1000,
+or `sudo chown 1000 data`. Files are written as uid 1000; see
 `.devcontainer/README.md` if the workstation account has a different uid.
