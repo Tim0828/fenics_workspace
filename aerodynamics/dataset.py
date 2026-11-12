@@ -247,7 +247,8 @@ def merge(output: Path) -> dict:
     manifest = json.loads((output / "manifest.json").read_text())
     grid = Grid(**config["grid"])
     # Build into shards.tmp and swap it in at the end, so shards of an earlier
-    # merge never survive and a failed merge leaves the previous ones intact.
+    # merge never survive and a failed merge leaves the previous ones intact
+    # (in shards/, or in shards.old/ if it fails during the swap itself).
     building = output / "shards.tmp"
     shutil.rmtree(building, ignore_errors=True)
     records = []
@@ -282,8 +283,13 @@ def merge(output: Path) -> dict:
             fields.flush()
         _write_json(directory / "cases.json", selected)
     building.mkdir(exist_ok=True)
-    shutil.rmtree(output / "shards", ignore_errors=True)
+    # Swap with a copy of the old shards kept until the new ones are in place.
+    old = output / "shards.old"
+    shutil.rmtree(old, ignore_errors=True)
+    if (output / "shards").exists():
+        os.replace(output / "shards", old)
     os.replace(building, output / "shards")
+    shutil.rmtree(old, ignore_errors=True)
     failures = [{k: r.get(k) for k in ("id", "split", "status", "error")}
                 for r in records if r["status"] != "ok"]
     _write_json(output / "merge_summary.json",

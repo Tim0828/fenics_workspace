@@ -393,15 +393,15 @@ def union(shapes: list[Shape], resolution: float = 1e-3) -> Shape:
                 if all(signed_distance(other, p[None])[0] > -resolution
                        for j, other in enumerate(shapes) if j != k):
                     exposed.append(p)
-    for curve in curves:
-        sharp = set(_rounded_corners(curve).tolist())
-        for p in exposed:
-            # Snap to this curve only if it is the curve the corner is on
-            # (separate bodies are at least min_gap = 2 cm apart).
-            distance = np.linalg.norm(curve - p, axis=1)
-            if distance.min() < 10 * resolution:
-                sharp.add(int(np.argmin(distance)))
-        corners.append(_thin_corners(curve, np.array(sorted(sharp), dtype=int),
+    sharp = [set(_rounded_corners(curve).tolist()) for curve in curves]
+    for p in exposed:
+        # Each exposed corner belongs to the nearest curve; snap it to that
+        # curve's nearest vertex (the cut-back tip; thin tips can be 2 cm off).
+        distance = [np.linalg.norm(curve - p, axis=1) for curve in curves]
+        k = int(np.argmin([d.min() for d in distance]))
+        sharp[k].add(int(np.argmin(distance[k])))
+    for curve, candidates in zip(curves, sharp):
+        corners.append(_thin_corners(curve, np.array(sorted(candidates), dtype=int),
                                      4 * resolution))
     return Shape(curves, "union",
                  {"parts": [{"family": s.family, "parameters": s.parameters}
