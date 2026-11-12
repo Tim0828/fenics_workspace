@@ -72,7 +72,7 @@ See [SIMULATION.md](SIMULATION.md) for the equations and the code structure.
   three are within 0.01 %.
 - The transient solver and the 2D-2 / 2D-3 runs remain in the code but are
   out of scope. Their refinement-1 results are in `verification/` for
-  reference; refinement 2 was never completed.
+  reference.
 
 ---
 
@@ -88,7 +88,8 @@ What is left now that the scope is steady flow:
    DFG cylinder in this channel, using a few transient runs at
    \(Re = 40\)–\(90\). This sets the upper end of the \(Re\) range in §6.
 3. **Regenerate** `verification/CONVERGENCE.md` and drop the 2D-2 / 2D-3 pass
-   criteria from the milestone.
+   criteria from the milestone. *Done:* the report marks 2D-1 as the
+   acceptance criterion and the transient cases as reference only.
 
 **Exit criterion:** 2D-1 passes on the production setting, the onset \(Re\)
 is recorded, and the test suite is green.
