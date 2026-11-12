@@ -48,3 +48,38 @@ def test_empty_channel(empty_channel):
 def test_obstacle_outside_channel_is_rejected():
     with pytest.raises(ValueError):
         build_mesh(ChannelGeometry(obstacle_y=0.39), MeshSettings(refinement=0.5))
+
+
+@pytest.fixture(scope="module", params=["superellipse", "fourier", "naca", "union"])
+def shape_mesh(request):
+    from aerodynamics.shapes import random_shape
+    shape = random_shape(np.random.default_rng(11), family=request.param)
+    geometry = ChannelGeometry(shape=shape)
+    return (shape, geometry, *build_mesh(geometry, MeshSettings(refinement=0.5)))
+
+
+def test_shape_boundary_is_fully_tagged(shape_mesh):
+    _, _, mesh, _, facet_tags = shape_mesh
+    mesh.topology.create_connectivity(1, 2)
+    exterior = dmesh.exterior_facet_indices(mesh.topology)
+    assert np.array_equal(np.sort(facet_tags.indices), np.sort(exterior))
+    for tag in FACET_TAG_NAMES:
+        assert len(facet_tags.find(tag)) > 0
+
+
+def test_shape_mesh_follows_the_curves(shape_mesh):
+    from aerodynamics.shapes import signed_distance
+    shape, _, mesh, _, facet_tags = shape_mesh
+    assert tag_length(mesh, facet_tags, OBSTACLE) == pytest.approx(
+        shape.perimeter, rel=2e-3)
+    nodes = np.unique(dmesh.entities_to_geometry(
+        mesh, 1, facet_tags.find(OBSTACLE)).ravel())
+    deviation = signed_distance(shape, mesh.geometry.x[nodes, :2])
+    assert np.abs(deviation).max() < 5e-4
+
+
+def test_circle_mesh_is_unchanged_by_shape_support():
+    # The production DFG mesh must stay the verified one (3584 cells).
+    from aerodynamics.geometry import PRODUCTION_MESH
+    mesh, _, _ = build_mesh(ChannelGeometry(), PRODUCTION_MESH)
+    assert mesh.topology.index_map(2).size_global == 3584
