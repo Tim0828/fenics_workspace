@@ -25,13 +25,15 @@ benchmark.
 |---|---|---|---|
 | $L, H$ | channel length, height | 2.2, 0.41 | `ChannelGeometry.length`, `.height` |
 | $(x_c, y_c)$ | obstacle centre | (0.2, 0.2) | `.obstacle_x`, `.obstacle_y` |
-| $r$, $D=2r$ | obstacle radius, diameter | 0.05, 0.1 | `.obstacle_radius`, `.diameter` |
+| $r$, $D=2r$ | radius and diameter of the DFG circle (the obstacle can also be any `Shape`, see `shapes.py`) | 0.05, 0.1 | `.obstacle_radius`, `.diameter` |
 | $\nu$ | kinematic viscosity | $10^{-3}$ | `viscosity` |
 | $\bar U$ | mean inflow speed (reference speed) | case dependent | `reference_speed`, `--inflow-speed` |
 | $L_\text{ref}$ | reference length for $Re$ and force coefficients, fixed while the shape changes | 0.1 ($=D$ of the DFG cylinder) | `.reference_length` |
 | $Re = \bar U L_\text{ref}/\nu$ | Reynolds number | 20 (2D-1), 100 (2D-2) | `reynolds_number()` |
 
-The fluid domain is $\Omega = (0,L)\times(0,H) \setminus \overline{B_r(x_c,y_c)}$.
+The fluid domain is $\Omega = (0,L)\times(0,H) \setminus \overline{B}$, with
+$B$ the obstacle: the disc $B_r(x_c,y_c)$ for the DFG case, or the region
+bounded by the curves of a `Shape`.
 Its boundary is split into the inlet $\Gamma_\text{in}$ ($x=0$), the outlet
 $\Gamma_\text{out}$ ($x=L$), the walls $\Gamma_\text{wall}$ ($y=0$ and $y=H$),
 and the obstacle surface $\Gamma_\text{obs}$. $\mathbf n$ is always the unit
@@ -288,8 +290,9 @@ The solver computes $\mathbf F$ in two ways (`ChannelFlow.forces`):
    \mathbf n\,\partial_n(\mathbf u\cdot\mathbf n) = \mathbf 0$, so the two
    agree.
 
-The tests require surface and volume drag to agree within 0.5 % on a coarse
-mesh.
+The tests require surface and volume drag to agree within 0.5 % for the DFG
+circle on a coarse mesh. The per-sample QA of generated data (`qa.py`)
+allows 2 %, because at sharp corners the surface integral converges slowly.
 
 ### 5.2 Other quantities
 
@@ -333,6 +336,12 @@ Unit tests (`python -m pytest aerodynamics/tests`) cover:
 - Failure of a non-converged solve raising `SolverError`.
 - Point evaluation.
 - The `.npz` archive schema.
+- Shapes: area, signed distance (against brute force), corners, unions,
+  validity rules.
+- Shape meshes: full tagging, boundary deviation, no inverted cells
+  (including regression shapes in `tests/data/`), unchanged DFG mesh.
+- Grid extraction (exact Poiseuille), QA checks, the dataset pipeline
+  (manifest, restart, merge) and the grid QoIs against FEM.
 
 ## 7. Code structure
 
@@ -348,7 +357,7 @@ aerodynamics/
 ├── dataset.py             dataset generation (init / generate / merge)
 ├── qoi.py                 drag, lift, C_p, C_f from grid fields
 ├── generate_pinn_data.py  earlier point-cloud archive per cylinder case
-├── tests/                 pytest suite (coarse meshes, ~5 s)
+├── tests/                 pytest suite (coarse meshes, ~20 s)
 ├── verification/          benchmark results (.json, force histories .npz)
 ├── dev_plan.md            development plan
 ├── README.md              usage, workstation instructions
