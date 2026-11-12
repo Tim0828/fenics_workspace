@@ -6,7 +6,7 @@ already caught by the solver (``SolverError``).
 
 ``python -m aerodynamics.qa`` runs the production-mesh check on new shapes:
 for a few shapes per family it compares the drag at refinement 1 (production)
-and 2, and writes ``verification/shapes/MESH_CHECK.md``.
+and 2, and writes ``verification/shapes/MESH_CHECK_re<Re>.md``.
 """
 
 from __future__ import annotations
@@ -32,7 +32,11 @@ DEFAULT_OUTPUT = Path(__file__).parent / "verification" / "shapes"
 class Thresholds:
     """Acceptance thresholds of ``check_solution``."""
 
-    force_agreement: float = 0.01   # surface vs volume drag, relative
+    # Surface vs volume drag, relative. The surface integral converges slowly
+    # at sharp corners (singular gradient trace): for NACA shapes at Re = 1 it
+    # differs by ~1 % while the volume drag is converged to 0.02 %
+    # (verification/shapes/MESH_CHECK_re1.md), so 1 % would reject good cases.
+    force_agreement: float = 0.02
     lift_agreement: float = 0.01    # surface vs volume lift, relative to drag
     mass_balance: float = 1e-8      # |inflow + outflow| / inflow
 
@@ -128,11 +132,12 @@ def main():
     rows = mesh_check(args.shapes_per_family, args.reynolds, args.seed)
     if MPI.COMM_WORLD.rank == 0:
         args.output.mkdir(parents=True, exist_ok=True)
-        (args.output / "mesh_check.json").write_text(json.dumps(
+        name = f"re{args.reynolds:g}"
+        (args.output / f"mesh_check_{name}.json").write_text(json.dumps(
             {"reynolds": args.reynolds, "seed": args.seed,
              "tolerance": args.tolerance, "rows": rows}, indent=2))
         text = report(rows, args.reynolds, args.tolerance)
-        (args.output / "MESH_CHECK.md").write_text(text)
+        (args.output / f"MESH_CHECK_{name}.md").write_text(text)
         print(text)
 
 
