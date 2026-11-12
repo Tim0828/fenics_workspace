@@ -16,7 +16,6 @@ import hashlib
 import json
 from dataclasses import dataclass, field
 
-import basix
 import gmsh
 import numpy as np
 import ufl
@@ -254,15 +253,16 @@ def _add_shape(shape: Shape, spacing: float) -> list[tuple[int, int]]:
     return surfaces
 
 
-def min_jacobian_determinant(mesh) -> float:
-    """Smallest Jacobian determinant of the cell maps (global over ranks).
+def min_jacobian_determinant(mesh, order: int = 6) -> float:
+    """Smallest sampled Jacobian determinant of the cell maps (all ranks).
 
-    Sampled at the vertices, edge midpoints and centroid of every cell, which
-    is where a curved (P2) triangle folds over first. A value <= 0 means an
-    inverted cell.
+    For P2 cells the determinant is a quadratic polynomial whose minimum can
+    lie between nodes, so it is sampled on a lattice of ``order + 1`` points
+    per edge (28 points for ``order = 6``). This is a guard, not a proof: a
+    value <= 0 means an inverted cell.
     """
-    reference = np.vstack((basix.geometry(basix.CellType.triangle),
-                           [[0.5, 0.0], [0.5, 0.5], [0.0, 0.5], [1 / 3, 1 / 3]]))
+    reference = np.array([[i / order, j / order] for j in range(order + 1)
+                          for i in range(order + 1 - j)])
     expression = fem.Expression(ufl.JacobianDeterminant(mesh), reference)
     cells = np.arange(mesh.topology.index_map(2).size_local, dtype=np.int32)
     local = expression.eval(mesh, cells).min() if len(cells) else np.inf

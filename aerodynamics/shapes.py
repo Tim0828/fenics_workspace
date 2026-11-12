@@ -389,7 +389,11 @@ def union(shapes: list[Shape], resolution: float = 1e-3) -> Shape:
     for curve in curves:
         sharp = set(_rounded_corners(curve).tolist())
         for p in part_corners:
-            sharp.add(int(np.argmin(np.linalg.norm(curve - p, axis=1))))
+            # Only corners that survive on this curve; a corner buried inside
+            # another part (or on another body) is not a corner here.
+            distance = np.linalg.norm(curve - p, axis=1)
+            if distance.min() < 3 * resolution:
+                sharp.add(int(np.argmin(distance)))
         corners.append(_thin_corners(curve, np.array(sorted(sharp), dtype=int),
                                      4 * resolution))
     return Shape(curves, "union",
@@ -399,9 +403,18 @@ def union(shapes: list[Shape], resolution: float = 1e-3) -> Shape:
 
 
 def _rounded_corners(curve: np.ndarray, angle: float = CORNER_ANGLE) -> np.ndarray:
-    """Corners that the contouring has rounded over a few vertices: local
-    maxima of the turning angle summed over three consecutive vertices."""
-    turn = turning_angles(curve)
+    """Union junctions that the contouring has rounded over a few vertices.
+
+    Local maxima of the concave (clockwise, for a counter-clockwise curve)
+    turning angle summed over three consecutive vertices. A union only
+    creates concave corners; convex turns this sharp on a 1 mm contour are
+    tight smooth bends such as leading edges, and the parts' own convex
+    corners are added separately.
+    """
+    incoming = curve - np.roll(curve, 1, axis=0)
+    outgoing = np.roll(curve, -1, axis=0) - curve
+    cross = incoming[:, 0] * outgoing[:, 1] - incoming[:, 1] * outgoing[:, 0]
+    turn = np.maximum(-np.arctan2(cross, np.sum(incoming * outgoing, axis=1)), 0.0)
     window = np.roll(turn, 1) + turn + np.roll(turn, -1)
     peak = (window >= np.roll(window, 1)) & (window > np.roll(window, -1))
     return np.flatnonzero(peak & (window > angle))
@@ -516,17 +529,24 @@ def _segments_intersect(curve: np.ndarray) -> bool:
 def _local_thickness(curve: np.ndarray, corners: np.ndarray,
                      min_feature: float, exemption: float) -> float:
     """Smallest distance between boundary points that are far apart along
-    the curve, ignoring the neighbourhood of sharp corners."""
+    the curve.
+
+    Pairs on the two arms of the same sharp corner (both within
+    ``exemption`` of it along the curve) are ignored: a trailing-edge wedge
+    is thin by design. Pairs belonging to different corners, such as the two
+    sides of a neck between union junctions, are still checked.
+    """
     s = np.concatenate(([0.0], np.cumsum(_segment_lengths(curve))[:-1]))
     total = _segment_lengths(curve).sum()
-    along = np.abs(s[:, None] - s[None, :])
-    along = np.minimum(along, total - along)
-    far = along > 2 * min_feature
+
+    def periodic(d):
+        d = np.abs(d)
+        return np.minimum(d, total - d)
+
+    far = periodic(s[:, None] - s[None, :]) > 2 * min_feature
     if len(corners):
-        near_corner = np.min(np.linalg.norm(
-            curve[:, None, :] - curve[corners][None, :, :], axis=2), axis=1)
-        exempt = near_corner < exemption
-        far &= ~exempt[:, None] & ~exempt[None, :]
+        arm = periodic(s[:, None] - s[corners][None, :]) < exemption  # (n, corners)
+        far &= ~(arm[:, None, :] & arm[None, :, :]).any(axis=2)
     if not far.any():
         return np.inf
     distance = np.linalg.norm(curve[:, None, :] - curve[None, :, :], axis=2)

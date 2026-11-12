@@ -135,7 +135,7 @@ def main():
         name = f"re{args.reynolds:g}"
         (args.output / f"mesh_check_{name}.json").write_text(json.dumps(
             {"reynolds": args.reynolds, "seed": args.seed,
-             "tolerance": args.tolerance, "rows": rows}, indent=2))
+             "tolerance": args.tolerance, "rows": rows}))
         text = report(rows, args.reynolds, args.tolerance)
         (args.output / f"MESH_CHECK_{name}.md").write_text(text)
         print(text)
