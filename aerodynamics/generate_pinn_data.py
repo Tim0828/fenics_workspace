@@ -67,9 +67,9 @@ SCHEMA = {
     "metadata": ((), "U", "-", "JSON: parameters, scales, mesh, provenance"),
 }
 TRANSIENT_ONLY = ("initial_velocity", "initial_pressure")
-# Shedding onset of the DFG cylinder in this channel (plan §1.2): 48.7 at
-# refinement 1 and 48.4 at refinement 2, see verification/onset/ONSET.md.
-CRITICAL_RE = 48.5
+# Shedding onset of the DFG cylinder in this channel (plan §1.2), extrapolated
+# to dt -> 0; the mesh changes it by < 0.1. See verification/onset/ONSET.md.
+CRITICAL_RE = 49.0
 PRESSURE_REFERENCE = "pressure at the inlet centreline (0, H/2), same time"
 
 

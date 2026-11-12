@@ -1,0 +1,27 @@
+{
+  "reynolds": 45.0,
+  "refinement": 1.0,
+  "dt_hat": 0.025,
+  "final_time_hat": 150.0,
+  "perturbation_amplitude": 0.0001,
+  "steady_solve": {
+    "continuation_steps": 1,
+    "newton_iterations": [
+      6
+    ]
+  },
+  "lift_steady": -0.010041183000194038,
+  "sigma_hat": -0.03550653521687814,
+  "strouhal": 0.2662462778069444,
+  "fit": {
+    "sigma": -0.03550653521687814,
+    "frequency": 0.2662462778069444,
+    "peaks_used": 77,
+    "fit_window": [
+      5.8999999999999835,
+      148.6250000000145
+    ]
+  },
+  "final_lift_amplitude": 3.080375767881144e-07,
+  "wall_time": 664.3224180249999
+}

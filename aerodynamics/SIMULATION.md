@@ -386,11 +386,19 @@ aerodynamics/
 
 **`onset.py`**
 
-- `run(Re, ...)`: steady solve, small antisymmetric perturbation, time
-  marching with constant inflow; fits the growth rate $\sigma$ of the lift
-  envelope, $|C_L - C_{L,\text{steady}}| \propto e^{\sigma t}$.
-- `critical_reynolds`: linear fit of $\sigma(Re)$; the root is $Re_c$
-  (a Hopf bifurcation, so $\sigma$ is linear in $Re$ near the onset).
+- `run(Re, ...)`: steady solve, small cross-flow perturbation, time
+  marching with constant inflow; returns the lift history.
+- `envelope_peaks`, `fit_growth`: growth rate $\sigma$ and frequency of the
+  lift deviation, $|C_L - C_{L,\text{steady}}| \propto e^{\sigma t}$, from
+  the envelope peaks in the linear regime (after $5\,D/U$, amplitude between
+  $10^{-8}$ and $0.02$).
+- `critical_reynolds`: $Re_c$ by linear interpolation of $\sigma(Re)$
+  between the two runs that bracket $\sigma = 0$ (a Hopf bifurcation), with a
+  quadratic fit through neighbouring runs as a cross-check.
+- `report`: re-fits the stored histories, tabulates $\sigma$ and $St$ per
+  refinement and time step, and extrapolates $Re_c$ to $\Delta t\to0$
+  assuming second order. Result: $Re_c \approx 49$; the time step changes
+  it by about 0.7 at $\Delta t = 0.05\,D/U$, the mesh by less than 0.1.
 
 **`generate_pinn_data.py`**
 

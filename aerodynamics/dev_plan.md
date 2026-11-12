@@ -88,9 +88,12 @@ What is left now that the scope is steady flow:
    DFG cylinder in this channel, using a few transient runs at
    \(Re = 40\)–\(90\). This sets the upper end of the \(Re\) range in §6.
    *Done* (`onset.py`): the growth rate of a small perturbation of the steady
-   flow changes sign at \(Re_c = 48.7\) (refinement 1) and 48.4
-   (refinement 2), so \(Re_c \approx 48.5\). The training range therefore
-   ends at about \(Re = 39\). See `verification/onset/ONSET.md`.
+   flow changes sign at \(Re_c = 48.32\) (refinement 1) and 48.36
+   (refinement 2) for \(\Delta t = 0.05\,D/U\), and at 48.83 for
+   \(\Delta t = 0.025\,D/U\). The time step matters more than the mesh;
+   extrapolated to \(\Delta t\to0\) (second order), \(Re_c \approx 49\).
+   The training range therefore ends at about \(Re = 39\). See
+   `verification/onset/ONSET.md`.
 3. **Regenerate** `verification/CONVERGENCE.md` and drop the 2D-2 / 2D-3 pass
    criteria from the milestone. *Done:* the report marks 2D-1 as the
    acceptance criterion and the transient cases as reference only.
@@ -301,7 +304,7 @@ Notes:
 
 - Shapes from the families in §2.
 - \(Re\) from 1 up to about 80 % of the onset value found in §1
-  (\(Re_c\approx48.5\), so \(Re \lesssim 39\)). Vary only
+  (\(Re_c\approx49\), so \(Re \lesssim 39\)). Vary only
   \(\bar U\) (fixed \(\nu\)), and sample it log-uniformly.
 
 **Sampling design.** Draw shape parameters and \(Re\) with a Sobol sequence

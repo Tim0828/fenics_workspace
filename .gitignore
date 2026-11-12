@@ -11,3 +11,8 @@ venv/
 *.png
 *.bp
 *.npz
+# Small onset histories, needed to re-fit the growth rates (onset.py --report)
+!aerodynamics/verification/onset/*_history.npz
+
+# Agent config
+.claude/*

@@ -5,8 +5,14 @@ a small perturbation of the steady solution grows or decays as
 ``exp(sigma t)``, with ``sigma`` changing sign linearly in ``Re``. For each
 ``Re`` this module solves the steady flow, adds a small antisymmetric
 perturbation, marches in time with constant inflow, and fits ``sigma`` to the
-envelope of the lift deviation. ``--report`` fits ``sigma(Re)`` linearly and
-reports the critical ``Re`` where ``sigma = 0``.
+envelope of the lift deviation. ``--report`` locates the critical ``Re`` where
+``sigma = 0`` by interpolating between the two runs that bracket it.
+
+The DFG cylinder sits slightly below the channel centre (y = 0.2 against
+H/2 = 0.205), so the steady flow is not exactly symmetric and the steady lift
+is small but nonzero. The bifurcation is therefore slightly imperfect; the
+growth rate is still well defined because the perturbation is measured
+relative to the steady lift.
 
 Times are given in convective units ``D / U``. Examples::
 
@@ -31,10 +37,12 @@ from aerodynamics.solver import ChannelFlow, constant_inflow
 
 VISCOSITY = 1e-3
 DEFAULT_OUTPUT = Path(__file__).parent / "verification" / "onset"
+DEFAULT_DT = 0.05  # in units of D/U
+FIT_SKIP = 5.0  # ignore the initial adjustment of the perturbation (D/U)
 # Fit the growth only while the lift deviation is in the linear regime and
 # well above round-off.
 LINEAR_AMPLITUDE = 0.02
-NOISE_AMPLITUDE = 1e-9
+NOISE_AMPLITUDE = 1e-8  # the steady solve converges to 1e-10
 
 
 def perturbation(geometry: ChannelGeometry, amplitude: float):
@@ -67,8 +75,11 @@ def fit_growth(t, deviation, skip: float, linear_amplitude: float = LINEAR_AMPLI
     if keep.sum() < 4:
         raise RuntimeError(f"Only {keep.sum()} envelope peaks in the linear regime")
     sigma, log_a0 = np.polyfit(tp[keep], np.log(ap[keep]), 1)
-    # |signal| peaks twice per period.
-    frequency = 0.5 / np.mean(np.diff(tp[keep]))
+    # |signal| peaks twice per period. Use consecutive kept peaks only, so a
+    # peak dropped from the window does not bias the period.
+    index = np.flatnonzero(keep)
+    consecutive = np.diff(index) == 1
+    frequency = 0.5 / np.mean(np.diff(tp[index])[consecutive])
     return {"sigma": float(sigma), "frequency": float(frequency),
             "peaks_used": int(keep.sum()),
             "fit_window": [float(tp[keep][0]), float(tp[keep][-1])]}
@@ -97,59 +108,114 @@ def run(reynolds: float, refinement: float, dt_hat: float, final_time_hat: float
         t_hat[k] = flow.time / scale
         lift[k] = flow.forces().lift_volume
     deviation = lift - lift_steady
-    fit = fit_growth(t_hat, deviation, skip=5.0)
+    fit = fit_growth(t_hat, deviation, skip=FIT_SKIP)
     record = {
         "reynolds": reynolds, "refinement": refinement, "dt_hat": dt_hat,
         "final_time_hat": final_time_hat, "perturbation_amplitude": amplitude,
         "steady_solve": solve, "lift_steady": lift_steady,
         "sigma_hat": fit["sigma"], "strouhal": fit["frequency"],
-        "fit": fit, "final_lift_amplitude": float(np.abs(deviation[-steps // 10:]).max()),
+        "fit": fit,
+        "final_lift_amplitude": float(np.abs(deviation[-(steps // 10):]).max()),
     }
     return record, {"time_hat": t_hat, "lift": lift}
 
 
 def critical_reynolds(records: list[dict]) -> dict:
-    """Linear fit of the growth rate against Re; the root is the onset."""
-    re = np.array([r["reynolds"] for r in records])
-    sigma = np.array([r["sigma_hat"] for r in records])
-    if not (sigma.min() < 0 < sigma.max()):
-        raise RuntimeError("The Re values do not bracket sigma = 0")
-    # Use the points closest to the sign change, where sigma is linear in Re.
-    order = np.argsort(np.abs(sigma))[:4]
-    slope, intercept = np.polyfit(re[order], sigma[order], 1)
-    return {"critical_reynolds": float(-intercept / slope),
-            "slope": float(slope), "fit_points": sorted(re[order].tolist()),
-            "bracket": [float(re[sigma < 0].max()), float(re[sigma > 0].min())]}
+    """Re where the growth rate changes sign.
+
+    The estimate interpolates linearly between the two runs that bracket
+    ``sigma = 0``. ``sigma(Re)`` is slightly concave, so when a neighbour on
+    either side exists, a quadratic through the bracket and its neighbours is
+    reported as a cross-check; the difference is an estimate of the
+    interpolation error.
+    """
+    order = np.argsort([r["reynolds"] for r in records])
+    re = np.array([records[i]["reynolds"] for i in order])
+    sigma = np.array([records[i]["sigma_hat"] for i in order])
+    crossing = np.flatnonzero((sigma[:-1] < 0) & (sigma[1:] >= 0))
+    if len(crossing) != 1:
+        raise RuntimeError("The Re values must bracket sigma = 0 exactly once")
+    i = int(crossing[0])
+    estimate = re[i] - sigma[i] * (re[i + 1] - re[i]) / (sigma[i + 1] - sigma[i])
+    result = {"critical_reynolds": float(estimate),
+              "bracket": [float(re[i]), float(re[i + 1])],
+              "slope": float((sigma[i + 1] - sigma[i]) / (re[i + 1] - re[i]))}
+    near = np.arange(max(i - 1, 0), min(i + 3, len(re)))
+    if len(near) >= 3:
+        roots = np.roots(np.polyfit(re[near], sigma[near], 2))
+        real = roots[np.isreal(roots)].real
+        inside = real[(real >= re[i]) & (real <= re[i + 1])]
+        if len(inside):
+            result["critical_reynolds_quadratic"] = float(inside[0])
+            result["quadratic_points"] = re[near].tolist()
+    return result
+
+
+def refit(path: Path) -> dict:
+    """Re-fit a stored run with the current fit settings, using its history."""
+    record = json.loads(path.read_text())
+    history = path.with_name(path.stem + "_history.npz")
+    if history.exists():
+        data = np.load(history)
+        fit = fit_growth(data["time_hat"], data["lift"] - record["lift_steady"],
+                         skip=FIT_SKIP)
+        record.update(sigma_hat=fit["sigma"], strouhal=fit["frequency"], fit=fit)
+        path.write_text(json.dumps(record, indent=2))
+    return record
 
 
 def report(output: Path) -> str:
-    records = sorted((json.loads(p.read_text()) for p in output.glob("re*.json")),
-                     key=lambda r: (r["refinement"], r["reynolds"]))
+    records = sorted((refit(p) for p in output.glob("re*.json")),
+                     key=lambda r: (r["refinement"], r["dt_hat"], r["reynolds"]))
     lines = ["# Shedding onset, DFG cylinder in the channel", "",
-             "Generated by `python -m aerodynamics.onset --report`. Growth rate "
-             "`sigma` of a small perturbation of the steady flow, in units of "
-             "U/D; `St` is the frequency of the perturbation in units of U/D.", "",
-             "| Re | refinement | dt (D/U) | sigma | St | peaks used |",
-             "|---|---|---|---|---|---|"]
+             "Generated by `python -m aerodynamics.onset --report`. `sigma` is "
+             "the growth rate of a small perturbation of the steady flow, in "
+             "units of U/D. `St = f D / U` is the Strouhal number of the "
+             "perturbation at constant inflow. Settings: perturbation amplitude "
+             f"1e-4 U, fit after t = {FIT_SKIP:g} D/U on envelope peaks between "
+             f"{NOISE_AMPLITUDE:g} and {LINEAR_AMPLITUDE:g}.", "",
+             "| Re | refinement | dt (D/U) | sigma | St | peaks used | fit window (D/U) |",
+             "|---|---|---|---|---|---|---|"]
     for r in records:
+        window = r["fit"]["fit_window"]
         lines.append(f"| {r['reynolds']:g} | {r['refinement']:g} | {r['dt_hat']:g} "
                      f"| {r['sigma_hat']:+.4f} | {r['strouhal']:.4f} "
-                     f"| {r['fit']['peaks_used']} |")
-    summary = {}
+                     f"| {r['fit']['peaks_used']} | {window[0]:.0f}–{window[1]:.0f} |")
+    summary, estimates = {}, {}
     lines.append("")
-    for refinement in sorted({r["refinement"] for r in records}):
-        subset = [r for r in records if r["refinement"] == refinement]
+    for key in sorted({(r["refinement"], r["dt_hat"]) for r in records}):
+        subset = [r for r in records if (r["refinement"], r["dt_hat"]) == key]
+        label = f"Refinement {key[0]:g}, dt = {key[1]:g} D/U"
         try:
             fit = critical_reynolds(subset)
         except RuntimeError as error:
-            lines.append(f"- Refinement {refinement:g}: no estimate ({error}).")
+            lines.append(f"- {label}: no estimate ({error}).")
             continue
-        summary[f"refinement_{refinement:g}"] = fit
+        summary[f"refinement_{key[0]:g}_dt_{key[1]:g}"] = fit
+        estimates[key] = fit["critical_reynolds"]
+        check = (f"; quadratic through Re = "
+                 f"{', '.join(f'{x:g}' for x in fit['quadratic_points'])}: "
+                 f"{fit['critical_reynolds_quadratic']:.2f}"
+                 if "critical_reynolds_quadratic" in fit else "")
         lines.append(
-            f"- Refinement {refinement:g}: **Re_c = {fit['critical_reynolds']:.1f}** "
-            f"(sigma changes sign between Re = {fit['bracket'][0]:g} and "
-            f"{fit['bracket'][1]:g}; linear fit through Re = "
-            f"{', '.join(f'{x:g}' for x in fit['fit_points'])}).")
+            f"- {label}: **Re_c = {fit['critical_reynolds']:.2f}** (linear "
+            f"interpolation between Re = {fit['bracket'][0]:g} and "
+            f"{fit['bracket'][1]:g}{check}).")
+    # Richardson extrapolation in the time step (BDF2: second order), per
+    # refinement, from the two smallest time steps.
+    for refinement in sorted({r["refinement"] for r in records}):
+        fits = sorted((dt, value) for (ref, dt), value in estimates.items()
+                      if ref == refinement)
+        if len(fits) >= 2:
+            (dt1, re1), (dt2, re2) = fits[0], fits[1]
+            extrapolated = re1 + (re1 - re2) / ((dt2 / dt1) ** 2 - 1)
+            summary[f"refinement_{refinement:g}_dt_0"] = {
+                "critical_reynolds": extrapolated, "from_dt": [dt1, dt2],
+                "assumed_order": 2}
+            lines.append(
+                f"- Refinement {refinement:g}, extrapolated to dt -> 0 "
+                f"(second order, from dt = {dt1:g} and {dt2:g}): "
+                f"**Re_c = {extrapolated:.2f}**.")
     lines.append("")
     (output / "summary.json").write_text(json.dumps(summary, indent=2))
     text = "\n".join(lines)
@@ -163,20 +229,25 @@ def main():
     parser.add_argument("reynolds", type=float, nargs="*")
     parser.add_argument("--refinement", type=float,
                         default=PRODUCTION_MESH.refinement)
-    parser.add_argument("--dt", type=float, default=0.05,
+    parser.add_argument("--dt", type=float, default=DEFAULT_DT,
                         help="time step in units of D/U")
     parser.add_argument("--final-time", type=float, default=150.0,
                         help="final time in units of D/U")
+    parser.add_argument("--amplitude", type=float, default=1e-4,
+                        help="perturbation amplitude relative to U")
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
     parser.add_argument("--report", action="store_true")
     args = parser.parse_args()
     for reynolds in args.reynolds:
         started = time.perf_counter()
-        record, history = run(reynolds, args.refinement, args.dt, args.final_time)
+        record, history = run(reynolds, args.refinement, args.dt,
+                              args.final_time, args.amplitude)
         record["wall_time"] = time.perf_counter() - started
         if MPI.COMM_WORLD.rank == 0:
             args.output.mkdir(parents=True, exist_ok=True)
             name = f"re{reynolds:g}_ref{args.refinement:g}"
+            if args.dt != DEFAULT_DT:
+                name += f"_dt{args.dt:g}"
             (args.output / f"{name}.json").write_text(json.dumps(record, indent=2))
             np.savez_compressed(args.output / f"{name}_history.npz", **history)
             print(f"Re = {reynolds:g}: sigma = {record['sigma_hat']:+.4f} U/D, "

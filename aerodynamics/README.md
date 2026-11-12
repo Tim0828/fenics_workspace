@@ -28,7 +28,7 @@ discretisation and code structure. Run everything from the repository root.
   the initial and boundary data are compatible. Velocity and pressure are both
   at `t_{n+1}`.
 - The regime follows from `Re = U_mean D / nu`: steady below `--critical-re`,
-  transient otherwise. The default 48.5 is the measured shedding onset of the
+  transient otherwise. The default 49.0 is the measured shedding onset of the
   DFG cylinder in this channel (`verification/onset/ONSET.md`).
 
 ## Tests and verification

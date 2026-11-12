@@ -1,28 +1,41 @@
 {
-  "refinement_1": {
-    "critical_reynolds": 48.68949992564768,
-    "slope": 0.009413468789828999,
-    "fit_points": [
+  "refinement_1_dt_0.025": {
+    "critical_reynolds": 48.828064023526245,
+    "bracket": [
+      45.0,
+      50.0
+    ],
+    "slope": 0.009275324288900233
+  },
+  "refinement_1_dt_0.05": {
+    "critical_reynolds": 48.32404430902808,
+    "bracket": [
+      45.0,
+      50.0
+    ],
+    "slope": 0.009314840006113465,
+    "critical_reynolds_quadratic": 48.22985708678756,
+    "quadratic_points": [
       40.0,
       45.0,
       50.0,
       55.0
-    ],
-    "bracket": [
-      45.0,
-      50.0
     ]
   },
-  "refinement_2": {
-    "critical_reynolds": 48.35829919645917,
-    "slope": 0.009290876566472542,
-    "fit_points": [
-      45.0,
-      50.0
-    ],
+  "refinement_2_dt_0.05": {
+    "critical_reynolds": 48.35829919645916,
     "bracket": [
       45.0,
       50.0
-    ]
+    ],
+    "slope": 0.00929087656647255
+  },
+  "refinement_1_dt_0": {
+    "critical_reynolds": 48.996070595025635,
+    "from_dt": [
+      0.025,
+      0.05
+    ],
+    "assumed_order": 2
   }
 }
