@@ -107,8 +107,12 @@ is recorded, and the test suite is green.
 
 ### 2. Arbitrary shapes in the FEM pipeline (M2)
 
-`geometry.py` currently builds a single circle. Extend it to arbitrary
-shapes.
+*Done* (`shapes.py`, `geometry.py`, `qa.py`): four shape families with
+validity rules, meshing of any shape (splines split at corners, straight end
+segments at corners, curvature-based sizing, inverted-cell guard), the fixed
+reference length, per-sample QA and the production-mesh check on shapes
+(`verification/shapes/`). Deviation: the surface/volume force agreement
+threshold is 2 %, not 1 %, see below.
 
 **Shape representation.**
 
@@ -146,7 +150,9 @@ from §1.1).
 used to reject bad samples):
 
 - Newton converged (`SolverError` otherwise).
-- Surface and volume (reaction) drag agree to within 1 %.
+- Surface and volume (reaction) drag agree to within 2 % (1 % rejected good
+  NACA cases at low Re: the surface integral converges slowly at a sharp
+  trailing edge, while the volume drag is converged to 0.02 %).
 - Inlet flux equals outlet flux.
 
 **Normalisation.** Change \(Re\) and the force coefficients in the code from
@@ -161,6 +167,12 @@ their curves tagged.
 ---
 
 ### 3. Grid representation and data extraction (M2)
+
+*Done* (`grid.py`, `dataset.py`, `SCHEMA.md`). Deviations: storage as
+memory-mappable `.npy` shards with a JSON sidecar instead of HDF5/zarr (no new
+dependency; see SCHEMA.md); the FE checkpoint for re-extraction is not kept
+yet; the mask, coordinate and Re channels are derived by the loader instead of
+stored.
 
 The network works on a regular Cartesian grid covering the full channel
 (the outlet condition and the wake both matter).
@@ -195,6 +207,14 @@ Write a short `SCHEMA.md` for the merged dataset.
 ---
 
 ### 4. Aerodynamic quantities from grid fields (`qoi.py`)
+
+*Done* (`qoi.py`, `verification/qoi/QOI_CHECK.md`): control-volume drag
+within 0.39 % of the FEM drag for 2 shapes per family at Re = 1 and 39 (also
+from float16). \(C_p\) and \(C_f\) along the contour have 0.4–6 % RMS
+error on the 2 mm grid, more at sharp corners and leading edges, so network
+output is to be compared with FEM fields evaluated through the same
+functions. Not yet implemented: the pressure / viscous split, separation
+points and \(\Delta p\).
 
 Implement the derived quantities once, for grid fields, and use the same code
 for FEM-on-grid and network output. Validate it on FEM-on-grid against the

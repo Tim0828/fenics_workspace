@@ -15,6 +15,7 @@ discretisation and code structure. Run everything from the repository root.
 | `onset.py` | Shedding onset (critical Re) from perturbation growth rates |
 | `qa.py` | Per-sample quality checks; production-mesh check on new shapes |
 | `grid.py` | Network grid, signed distance on the grid, FEM-to-grid extraction |
+| `qoi.py` | Drag, lift, C_p and C_f from grid fields (same code for FEM and network output) |
 | `dataset.py` | Dataset generation (init, MPI-parallel generate, merge to `.npy` shards); layout in [SCHEMA.md](SCHEMA.md) |
 | `generate_pinn_data.py` | Earlier point-cloud archive per cylinder case (superseded by `dataset.py` for training data) |
 | `verification/` | Benchmark, onset and shape mesh-check results |

@@ -338,30 +338,49 @@ Unit tests (`python -m pytest aerodynamics/tests`) cover:
 
 ```
 aerodynamics/
-├── geometry.py            geometry, mesh, boundary tags
+├── shapes.py              obstacle shape families, validity rules, signed distance
+├── geometry.py            geometry, mesh (circle or any shape), boundary tags
 ├── solver.py              Navier–Stokes solver, forces, point evaluation
 ├── benchmarks.py          DFG 2D-1/2D-2/2D-3 runs and convergence report
 ├── onset.py               shedding onset (critical Re) from growth rates
-├── generate_pinn_data.py  PINN reference data (.npz per case)
+├── qa.py                  per-sample quality checks, mesh check on shapes
+├── grid.py                network grid, FEM-to-grid extraction
+├── dataset.py             dataset generation (init / generate / merge)
+├── qoi.py                 drag, lift, C_p, C_f from grid fields
+├── generate_pinn_data.py  earlier point-cloud archive per cylinder case
 ├── tests/                 pytest suite (coarse meshes, ~5 s)
 ├── verification/          benchmark results (.json, force histories .npz)
 ├── dev_plan.md            development plan
-├── README.md              usage and archive contents
+├── README.md              usage, workstation instructions
+├── SCHEMA.md              dataset layout
 └── SIMULATION.md          this document
 ```
 
 ### 7.1 Modules
 
+**`shapes.py`**
+
+- `Shape`: closed counter-clockwise polylines with their sharp corners; the
+  geometric truth for both the mesh and the signed distance.
+- Families `superellipse`, `fourier`, `naca`, `union`; `random_shape` draws
+  until `check_shape` (design box, area, minimum feature, gap, curvature,
+  self-intersection) passes.
+- `signed_distance`: exact distance to the polylines (KD-tree candidates),
+  positive in the fluid.
+
 **`geometry.py`**
 
-- `ChannelGeometry`: dimensions and obstacle (frozen dataclass). Setting
-  `obstacle_radius=0` gives an empty channel.
+- `ChannelGeometry`: dimensions and obstacle (frozen dataclass): the circle,
+  or `shape`. Setting `obstacle_radius=0` gives an empty channel.
+  `reference_length` (0.1) scales $Re$ and the force coefficients.
 - `MeshSettings`: mesh sizes and `refinement`, `geometry_order`.
 - `build_mesh(geometry, settings, comm)`: Gmsh model, physical groups, size
   fields. Returns `(mesh, cell_tags, facet_tags)`. The mesh is generated on
   rank 0 and distributed.
 - `INLET`, `OUTLET`, `WALLS`, `OBSTACLE` (1–4): facet tags.
 - `mesh_hash`: identifies the mesh inputs.
+- `min_jacobian_determinant`: smallest det J of the curved cells;
+  `build_mesh` refuses meshes with inverted cells.
 
 **`solver.py`**
 
@@ -403,6 +422,20 @@ aerodynamics/
   order; the order is not verified). Relative to $\Delta t\to0$, the time step
   $0.05\,D/U$ lowers $Re_c$ by about 0.7; the mesh changes it by less than 0.1.
 
+**`qa.py`, `grid.py`, `dataset.py`, `qoi.py`**
+
+- `qa.check_solution`: surface vs volume forces and mass balance against
+  thresholds; `python -m aerodynamics.qa` checks the production mesh on
+  shapes.
+- `grid.Grid`, `obstacle_distance`, `extract_fields`: the node-centred
+  network grid, the signed distance on it, and the FEM fields at its nodes
+  ($u/U$, $p/U^2$; zero inside the obstacle).
+- `dataset`: `init` (settings and manifest), `generate` (one case per MPI
+  rank, restartable), `merge` (`.npy` shards); layout in SCHEMA.md.
+- `qoi.control_volume_forces`, `qoi.surface_quantities`: drag and lift from a
+  control-volume momentum balance, $C_p$ and $C_f$ along the contour, all
+  from grid fields; `python -m aerodynamics.qoi` validates them against FEM.
+
 **`generate_pinn_data.py`**
 
 - `solve_case`: mesh, solve, sample, write the archive.
@@ -422,6 +455,8 @@ build_mesh ──► ChannelFlow ──┬─► solve_steady ──────
 
 benchmarks.run_*     : the sequence above + QoI extraction + assess → JSON
 generate_pinn_data   : the sequence above + Recorder snapshots     → .npz (rank 0)
+dataset.generate     : shape → build_mesh (COMM_SELF) → solve_steady → check_solution
+                       → extract_fields → cases/<id>.npz, one case per MPI rank
 ```
 
 ### 7.3 Parallel runs
