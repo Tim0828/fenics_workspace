@@ -59,6 +59,7 @@ def test_merge_and_open_split(tiny):
         assert len(data["cases"]) == n
         assert data["sdf"].dtype == np.float16
     train = dataset.open_split(output, "train")
+    assert train["fields"].dtype == np.float32
     fields = np.asarray(train["fields"], dtype=float)
     assert fields.shape == (summary["train"]["ok"], 3, *grid.shape)
     solid = np.asarray(train["sdf"]) < 0
@@ -74,3 +75,12 @@ def test_init_refuses_to_overwrite(tiny):
     output, config = tiny
     with pytest.raises(FileExistsError):
         dataset.init(output, config)
+
+
+def test_merge_removes_stale_shards(tiny):
+    output, _ = tiny
+    stale = output / "shards" / "validation"
+    stale.mkdir(parents=True, exist_ok=True)
+    (stale / "sdf.npy").write_bytes(b"old")
+    summary = dataset.merge(output)
+    assert summary["validation"]["ok"] == 0 and not stale.exists()

@@ -170,7 +170,7 @@ their curves tagged.
 
 *Done* (`grid.py`, `dataset.py`, `SCHEMA.md`). Deviations: storage as
 memory-mappable `.npy` shards with a JSON sidecar instead of HDF5/zarr (no new
-dependency; see SCHEMA.md); the FE checkpoint for re-extraction is not kept
+dependency; see SCHEMA.md), fields in float32 instead of float16; the FE checkpoint for re-extraction is not kept
 yet; the mask, coordinate and Re channels are derived by the loader instead of
 stored.
 
@@ -192,10 +192,11 @@ The network works on a regular Cartesian grid covering the full channel
 - **Extraction.** Evaluate the FE solution at the grid nodes with
   `PointEvaluator` (exact point evaluation, MPI-safe). Solid nodes get value
   0 and mask 0.
-- **Storage.** One file per case during generation, merged into sharded
-  HDF5 or zarr files (`float16` fields, `float32` metadata) for training. One
-  sample at \(1024\times192\) with 3 fields plus inputs is about 2–3 MB in
-  `float16`; 5000 samples are therefore about 10–15 GB.
+- **Storage.** One file per case during generation, merged into
+  memory-mappable `.npy` shards with a JSON sidecar (originally planned:
+  HDF5 or zarr). The SDF is stored in float16, the fields in float32
+  (float16 is too coarse for \(p/U^2\) at low \(Re\)): about 2.4 MB per
+  labelled and 0.4 MB per unlabelled sample at \(1024\times192\).
 - **Metadata per case:** shape family and parameters, the SDF, \(Re\), mesh
   hash, FEM QoIs (\(C_D\), \(C_L\), surface and volume forces, \(\Delta p\)),
   QA results, git commit and software versions.

@@ -135,7 +135,7 @@ def surface_quantities(fields: np.ndarray, sdf: np.ndarray, grid: Grid,
 
     def sample(distance):
         points = (curve + distance * normal)[:, ::-1]  # (y, x) order
-        touched = solid(points) > 0  # any stencil node in the obstacle
+        touched = solid(points) > 1e-12  # any stencil node in the obstacle
         values = [f(points) for f in (u_i, v_i, p_i)]
         return values, touched
 
@@ -278,7 +278,7 @@ def main():
     rows = validate(args.shapes_per_family, args.reynolds, args.seed, grid)
     args.output.mkdir(parents=True, exist_ok=True)
     (args.output / "qoi_check.json").write_text(json.dumps(
-        {"grid": grid.as_dict(), "seed": args.seed, "rows": rows}, indent=2))
+        {"grid": grid.as_dict(), "seed": args.seed, "rows": rows}))
     text = report(rows, grid, args.tolerance)
     (args.output / "QOI_CHECK.md").write_text(text)
     print(text)

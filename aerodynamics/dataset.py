@@ -35,6 +35,8 @@ import argparse
 import dataclasses
 import json
 import os
+import shutil
+import sys
 import time
 import traceback
 from pathlib import Path
@@ -74,7 +76,11 @@ def default_config(**overrides) -> dict:
         "design_box": DesignBox().as_dict(),
         "shape_rules": ShapeRules().as_dict(),
         "qa": Thresholds().as_dict(),
-        "dtype": "float16",
+        # The SDF is fine in float16; the fields are not: at Re ~ 1, p / U^2
+        # is O(10-100) and float16 steps there are as large as the pressure
+        # change over one grid cell.
+        "sdf_dtype": "float16",
+        "field_dtype": "float32",
     }
     config.update(overrides)
     return config
@@ -170,11 +176,10 @@ def run_case(spec: dict, config: dict, cases_dir: Path) -> dict:
     shape = case_shape(spec, config)
     geometry = ChannelGeometry(shape=shape)
     grid = Grid(**config["grid"])
-    dtype = np.dtype(config["dtype"])
     speed = spec["reynolds"] * config["viscosity"] / geometry.reference_length
     distance = obstacle_distance(geometry, grid)
     record = {**spec, "speed": speed, "shape": shape.to_dict()}
-    arrays = {"sdf": distance.astype(dtype)}
+    arrays = {"sdf": distance.astype(config["sdf_dtype"])}
     if spec["labelled"]:
         settings = MeshSettings(**config["mesh"])
         try:
@@ -192,7 +197,10 @@ def run_case(spec: dict, config: dict, cases_dir: Path) -> dict:
             return record
         fields = extract_fields(flow, grid, distance)
         arrays["fields"] = np.concatenate(
-            (fields["velocity"], fields["pressure"][None])).astype(dtype)
+            (fields["velocity"], fields["pressure"][None])).astype(config["field_dtype"])
+        if not np.isfinite(arrays["fields"]).all():
+            record.update(status="failed", error="non-finite grid field values")
+            return record
     np.savez_compressed(cases_dir / f"{spec['id']}.npz", **arrays)
     record.update(status="ok", wall_time=time.perf_counter() - started)
     return record
@@ -207,18 +215,28 @@ def generate(output: Path, log=print):
     if comm.rank == 0:
         cases_dir.mkdir(exist_ok=True)
     comm.Barrier()
-    for spec in manifest[comm.rank::comm.size]:
-        done = cases_dir / f"{spec['id']}.json"
-        if done.exists():
-            continue
-        try:
-            record = run_case(spec, config, cases_dir)
-        except Exception as error:  # record and continue; never lose a run
-            record = {**spec, "status": "error", "error": repr(error),
-                      "traceback": traceback.format_exc()}
-        _write_json(done, record)
-        log(f"[rank {comm.rank}] {spec['id']} {spec['family']} "
-            f"Re={spec['reynolds']:.2f} {record['status']}")
+    try:
+        for spec in manifest[comm.rank::comm.size]:
+            done = cases_dir / f"{spec['id']}.json"
+            if done.exists():
+                continue
+            try:
+                record = run_case(spec, config, cases_dir)
+            except Exception as error:  # a bad case must not stop the run
+                record = {**spec, "status": "error", "error": repr(error),
+                          "traceback": traceback.format_exc()}
+            _write_json(done, record)
+            log(f"[rank {comm.rank}] {spec['id']} {spec['family']} "
+                f"Re={spec['reynolds']:.2f} {record['status']}")
+    except BaseException:
+        # Anything else (disk full, interrupt) would leave the other ranks
+        # waiting in the barrier forever: stop the whole job instead. The
+        # finished cases are kept, so the run can be restarted.
+        if comm.size == 1:
+            raise
+        traceback.print_exc()
+        sys.stderr.flush()
+        comm.Abort(1)
     comm.Barrier()
 
 
@@ -228,7 +246,11 @@ def merge(output: Path) -> dict:
     config = json.loads((output / "dataset.json").read_text())
     manifest = json.loads((output / "manifest.json").read_text())
     grid = Grid(**config["grid"])
-    dtype = np.dtype(config["dtype"])
+    # Build into shards.tmp and swap it in at the end, so shards of an earlier
+    # merge never survive and a failed merge leaves the previous ones intact
+    # (in shards/, or in shards.old/ if it fails during the swap itself).
+    building = output / "shards.tmp"
+    shutil.rmtree(building, ignore_errors=True)
     records = []
     for spec in manifest:
         path = output / "cases" / f"{spec['id']}.json"
@@ -241,14 +263,15 @@ def merge(output: Path) -> dict:
             r["split"] == split and r["status"] != "ok" for r in records)}
         if not selected:
             continue
-        directory = output / "shards" / split
+        directory = building / split
         directory.mkdir(parents=True, exist_ok=True)
-        sdf = np.lib.format.open_memmap(directory / "sdf.npy", mode="w+",
-                                        dtype=dtype, shape=(len(selected), *grid.shape))
+        sdf = np.lib.format.open_memmap(
+            directory / "sdf.npy", mode="w+", dtype=config["sdf_dtype"],
+            shape=(len(selected), *grid.shape))
         fields = None
         if split != "unlabelled":
             fields = np.lib.format.open_memmap(
-                directory / "fields.npy", mode="w+", dtype=dtype,
+                directory / "fields.npy", mode="w+", dtype=config["field_dtype"],
                 shape=(len(selected), 3, *grid.shape))
         for k, record in enumerate(selected):
             with np.load(output / "cases" / f"{record['id']}.npz") as data:
@@ -259,6 +282,14 @@ def merge(output: Path) -> dict:
         if fields is not None:
             fields.flush()
         _write_json(directory / "cases.json", selected)
+    building.mkdir(exist_ok=True)
+    # Swap with a copy of the old shards kept until the new ones are in place.
+    old = output / "shards.old"
+    shutil.rmtree(old, ignore_errors=True)
+    if (output / "shards").exists():
+        os.replace(output / "shards", old)
+    os.replace(building, output / "shards")
+    shutil.rmtree(old, ignore_errors=True)
     failures = [{k: r.get(k) for k in ("id", "split", "status", "error")}
                 for r in records if r["status"] != "ok"]
     _write_json(output / "merge_summary.json",

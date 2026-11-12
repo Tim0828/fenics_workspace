@@ -8,7 +8,7 @@ venv/
 .env
 
 # Project specific
-data/
+/data/
 *.png
 *.bp
 *.npz

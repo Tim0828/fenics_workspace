@@ -85,26 +85,44 @@ def test_circle_mesh_is_unchanged_by_shape_support():
     assert mesh.topology.index_map(2).size_global == 3584
 
 
+def regression_shape(name):
+    """Shapes that once produced inverted cells, frozen as fixtures so the
+    tests do not depend on random streams (tests/data/regression_shapes.json)."""
+    import json
+    from pathlib import Path
+    from aerodynamics.shapes import Shape
+    data = json.loads((Path(__file__).parent / "data" / "regression_shapes.json")
+                      .read_text())
+    return Shape.from_dict(data[name]["shape"])
+
+
 def test_sharp_corner_gives_no_inverted_cells():
     # Regression: the spline overshot the NACA trailing edge and curvature
     # sizing produced a folded P2 cell there (min det J < 0), which broke the
-    # discrete mass balance. First NACA shape of the seed-2024 mesh check.
+    # discrete mass balance.
     from aerodynamics.geometry import (INLET, OUTLET, PRODUCTION_MESH,
                                        min_jacobian_determinant)
-    from aerodynamics.shapes import FAMILIES, random_shape
     from aerodynamics.solver import ChannelFlow
-    rng = np.random.default_rng(2024)
-    for family in FAMILIES:
-        shapes = [random_shape(rng, family=family) for _ in range(2)]
-        if family == "naca":
-            break
-    geometry = ChannelGeometry(shape=shapes[0])
+    shape = regression_shape("naca_sharp_trailing_edge")
+    assert [len(c) for c in shape.corners] == [1]  # the trailing edge
+    geometry = ChannelGeometry(shape=shape)
     mesh, _, facet_tags = build_mesh(geometry, PRODUCTION_MESH)
     assert min_jacobian_determinant(mesh) > 0
     flow = ChannelFlow(mesh, facet_tags, geometry, 1e-3, 0.39)
     flow.solve_steady(0.39)
     inflow = flow.flux(INLET)
     assert abs(inflow + flow.flux(OUTLET)) < 1e-10 * abs(inflow)
+
+
+def test_rounded_union_junction_gives_no_inverted_cells():
+    # Regression: at a contour-rounded union junction the minimum mesh size
+    # (h / 10) kept the boundary edges too long for the bend and a curved
+    # edge folded its cell.
+    from aerodynamics.geometry import PRODUCTION_MESH, min_jacobian_determinant
+    shape = regression_shape("union_rounded_junction")
+    assert sum(len(c) for c in shape.corners) > 0  # has junction corners
+    mesh, _, _ = build_mesh(ChannelGeometry(shape=shape), PRODUCTION_MESH)
+    assert min_jacobian_determinant(mesh) > 0
 
 
 def test_min_jacobian_determinant_detects_inverted_cells(dfg_mesh):
@@ -118,16 +136,3 @@ def test_min_jacobian_determinant_detects_inverted_cells(dfg_mesh):
         assert min_jacobian_determinant(mesh) < 0
     finally:
         x[:] = original
-
-
-def test_rounded_union_junction_gives_no_inverted_cells():
-    # Regression: at a contour-rounded union junction the minimum mesh size
-    # (h / 10) kept the boundary edges too long for the bend and a curved
-    # edge folded its cell. Last shape of seed 31, two shapes per family.
-    from aerodynamics.geometry import PRODUCTION_MESH, min_jacobian_determinant
-    from aerodynamics.shapes import FAMILIES, random_shape
-    rng = np.random.default_rng(31)
-    for family in FAMILIES:
-        shapes = [random_shape(rng, family=family) for _ in range(2)]
-    mesh, _, _ = build_mesh(ChannelGeometry(shape=shapes[-1]), PRODUCTION_MESH)
-    assert min_jacobian_determinant(mesh) > 0

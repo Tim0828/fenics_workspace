@@ -87,3 +87,38 @@ def test_signed_distance_matches_brute_force(family):
     fast = shapes.signed_distance(shape, points)
     assert np.allclose(np.abs(fast), brute, atol=1e-12)
     assert np.array_equal(fast < 0, shapes.inside(shape, points))
+
+
+def test_union_ignores_part_corners_buried_inside_another_part():
+    # The trailing edge at (0.36, 0.2) lies inside the superellipse; it must
+    # not be snapped onto the union boundary (e.g. onto the leading edge).
+    airfoil = shapes.naca((0.3, 0.2), 0.12, 0.0, 0.4, 0.12, 0.0)
+    merged = shapes.union([airfoil, shapes.superellipse((0.33, 0.2), 0.07, 0.05)])
+    corners = merged.curves[0][merged.corners[0]]
+    assert len(corners) == 2  # the two concave junctions only
+    assert np.allclose(corners[:, 0], 0.26, atol=2e-3)
+
+
+def test_union_junction_neck_is_checked_for_thickness():
+    # Two ellipses that barely overlap form a ~3 mm neck between the two
+    # junction corners: thinner than min_feature, so the shape is invalid.
+    neck = shapes.union([shapes.superellipse((0.3, 0.2), 0.05, 0.03),
+                         shapes.superellipse((0.3999, 0.2), 0.05, 0.03)])
+    assert len(neck.curves) == 1
+    assert "feature thinner than min_feature" in check_shape(neck)
+
+
+@pytest.mark.parametrize("chord, thickness",
+                         [(0.12, 0.08), (0.2, 0.08), (0.25, 0.05), (0.2, 0.02)])
+def test_union_keeps_the_exposed_trailing_edge_of_a_thin_airfoil(chord, thickness):
+    # The contour cuts a thin trailing edge back (3-5 mm at t = 0.08, ~2 cm at
+    # t = 0.02); it is still a corner of the union because it does not lie
+    # inside the other part, and it lands on the contour vertex at the tip.
+    airfoil = shapes.naca((0.3, 0.2), chord, 0.0, 0.4, thickness, 0.26)
+    trailing_edge = airfoil.curves[0][airfoil.corners[0][0]]
+    leading_edge = airfoil.curves[0][np.argmax(np.linalg.norm(
+        airfoil.curves[0] - trailing_edge, axis=1))]
+    merged = shapes.union([airfoil, shapes.superellipse(leading_edge, 0.02, 0.02)])
+    (curve,), (corners,) = merged.curves, merged.corners
+    tip = int(np.argmin(np.linalg.norm(curve - trailing_edge, axis=1)))
+    assert tip in corners
