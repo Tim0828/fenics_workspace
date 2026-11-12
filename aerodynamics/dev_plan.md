@@ -310,7 +310,10 @@ Notes:
   (\(Re_c\approx49\), so \(Re \lesssim 39\)). Vary only
   \(\bar U\) (fixed \(\nu\)), and sample it log-uniformly.
 
-**Sampling design.** Draw shape parameters and \(Re\) with a Sobol sequence
+**Sampling design.** *Implemented (`dataset.py`):* \(Re\) is stratified
+per family with a one-dimensional Latin hypercube (balanced for any number of
+cases, unlike Sobol); shape parameters come from a per-case random generator.
+Original wording: draw shape parameters and \(Re\) with a Sobol sequence
 per family, not a full factorial grid.
 
 **Splits.**

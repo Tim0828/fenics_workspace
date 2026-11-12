@@ -1,18 +1,23 @@
 # Aerodynamic PINN data
 
-FEM reference solutions for 2-D incompressible flow past a cylinder in a
-channel, used to train and validate a PINN. See `dev_plan.md` for the overall
+FEM reference solutions for 2-D incompressible flow past obstacles of
+arbitrary shape in a channel, used to train and validate a physics-informed
+network. See `dev_plan.md` for the overall
 plan and [SIMULATION.md](SIMULATION.md) for the equations, boundary conditions,
 discretisation and code structure. Run everything from the repository root.
 
 | Module | Purpose |
 |---|---|
-| `geometry.py` | Channel geometry, Gmsh mesh with refinement fields, curved (P2) obstacle, boundary tags from physical groups |
+| `shapes.py` | Obstacle shape families (superellipse, Fourier, NACA, union), validity rules, signed distance |
+| `geometry.py` | Channel geometry, Gmsh mesh with refinement fields, curved (P2) obstacle of any shape, boundary tags from physical groups, inverted-cell guard |
 | `solver.py` | Taylor–Hood Navier–Stokes solver: steady Newton with continuation, BDF2 time stepping, surface and volume forces, MPI-safe point evaluation |
 | `benchmarks.py` | DFG 2D-1 / 2D-2 / 2D-3 verification runs and convergence report |
 | `onset.py` | Shedding onset (critical Re) from perturbation growth rates |
-| `generate_pinn_data.py` | Writes one `.npz` archive per case |
-| `verification/` | Benchmark results and `CONVERGENCE.md` |
+| `qa.py` | Per-sample quality checks; production-mesh check on new shapes |
+| `grid.py` | Network grid, signed distance on the grid, FEM-to-grid extraction |
+| `dataset.py` | Dataset generation (init, MPI-parallel generate, merge to `.npy` shards); layout in [SCHEMA.md](SCHEMA.md) |
+| `generate_pinn_data.py` | Earlier point-cloud archive per cylinder case (superseded by `dataset.py` for training data) |
+| `verification/` | Benchmark, onset and shape mesh-check results |
 
 ## Conventions
 
@@ -82,3 +87,81 @@ Main points:
 The `--mesh` option of the previous version has been removed. Boundary tags
 now come from Gmsh physical groups created together with the geometry (defect
 D11).
+
+## Generating the training dataset on the remote workstation
+
+The workstation runs the same image as the dev container (`compose.yaml`,
+service `train`), with the repository mounted at `/app`; the dataset is
+written to `data/` in the repository (ignored by git).
+
+1. **Get the code** (on the workstation, e.g. over SSH):
+
+   ```bash
+   git clone https://github.com/Tim0828/fenics_workspace.git
+   cd fenics_workspace        # later: git pull
+   ```
+
+2. **Build the image** (first time, and after changes to the Dockerfile or
+   `requirements.txt`):
+
+   ```bash
+   docker compose build
+   ```
+
+3. **Open a shell in the container** (optional, for interactive work):
+
+   ```bash
+   docker compose run --rm train bash
+   # inside: python -m pytest aerodynamics/tests   (~1 min)
+   ```
+
+   Alternatively connect VS Code with *Remote-SSH* and use *Dev Containers:
+   Reopen in Container* (CPU build of the same image).
+
+4. **Smoke test** (about a minute):
+
+   ```bash
+   docker compose run --rm train python -m aerodynamics.dataset init \
+       --output data/smoke --labelled 8 --unlabelled 8 --ood-reynolds-cases 2
+   docker compose run --rm -e OMP_NUM_THREADS=1 train \
+       mpirun -n 4 python -m aerodynamics.dataset generate --output data/smoke
+   docker compose run --rm train python -m aerodynamics.dataset merge --output data/smoke
+   ```
+
+   `merge` prints the number of usable cases per split; failed or rejected
+   cases are listed in `data/smoke/merge_summary.json`.
+
+5. **Full dataset.** Choose the number of processes from `nproc` (one core
+   and ~0.5 GB memory each), and start the generation detached so it survives
+   a dropped connection:
+
+   ```bash
+   docker compose run --rm train python -m aerodynamics.dataset init --output data/v1
+   docker compose run -d --name datagen -e OMP_NUM_THREADS=1 train \
+       mpirun -n 8 python -m aerodynamics.dataset generate --output data/v1
+   docker logs -f datagen                      # progress (Ctrl-C stops following only)
+   ls data/v1/cases/*.json | wc -l             # finished cases
+   ```
+
+   The defaults are 1000 labelled + 50 high-Re + 5000 unlabelled cases on a
+   1024 × 192 grid. Rough estimate from laptop timings: ~8 s per labelled and
+   ~2 s per unlabelled case per core, i.e. ~40 min on 8 cores, and ~6 GB of
+   disk for `cases/` plus `shards/`.
+
+6. **Restart after an interruption:** the run skips finished cases, so
+   remove the stopped container and start the same command again:
+
+   ```bash
+   docker rm datagen
+   docker compose run -d --name datagen -e OMP_NUM_THREADS=1 train \
+       mpirun -n 8 python -m aerodynamics.dataset generate --output data/v1
+   ```
+
+7. **Merge** into memory-mappable shards when all cases are done:
+
+   ```bash
+   docker compose run --rm train python -m aerodynamics.dataset merge --output data/v1
+   ```
+
+Files are written as the container user (uid 1000); see
+`.devcontainer/README.md` if the workstation account has a different uid.
