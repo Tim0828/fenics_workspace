@@ -72,6 +72,12 @@ class MeshSettings:
         return dataclasses.asdict(self)
 
 
+# Production setting (plan §1.1). At refinement 1 the DFG 2D-1 drag, lift and
+# pressure difference are within 0.4 % of the reference values; see
+# verification/CONVERGENCE.md.
+PRODUCTION_MESH = MeshSettings(refinement=1.0)
+
+
 def mesh_hash(geometry: ChannelGeometry, settings: MeshSettings) -> str:
     """Short hash identifying the mesh inputs (Gmsh is deterministic)."""
     payload = json.dumps(

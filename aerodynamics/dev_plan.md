@@ -72,7 +72,7 @@ See [SIMULATION.md](SIMULATION.md) for the equations and the code structure.
   three are within 0.01 %.
 - The transient solver and the 2D-2 / 2D-3 runs remain in the code but are
   out of scope. Their refinement-1 results are in `verification/` for
-  reference; refinement 2 was never completed.
+  reference.
 
 ---
 
@@ -80,14 +80,25 @@ See [SIMULATION.md](SIMULATION.md) for the equations and the code structure.
 
 What is left now that the scope is steady flow:
 
-1. **Production mesh setting.** Refinement 1 meets the 2D-1 targets. Confirm
-   it on a few non-circular shapes once §2 exists (C_D change < 0.5 % from
-   refinement 1 to 2) and record it as the default.
+1. **Production mesh setting.** *Done:* refinement 1 meets the 2D-1 targets
+   and is recorded as `geometry.PRODUCTION_MESH`, the default of all
+   scripts. Confirming it on non-circular shapes (C_D change < 0.5 % from
+   refinement 1 to 2) moves to §2, where those shapes are introduced.
 2. **Shedding onset.** Determine the \(Re\) at which shedding starts for the
    DFG cylinder in this channel, using a few transient runs at
    \(Re = 40\)–\(90\). This sets the upper end of the \(Re\) range in §6.
+   *Done* (`onset.py`): the growth rate of a small perturbation of the steady
+   flow changes sign at \(Re_c = 48.32\) (refinement 1) and 48.36
+   (refinement 2) for \(\Delta t = 0.05\,D/U\), and at 48.83 for
+   \(\Delta t = 0.025\,D/U\). The time step matters more than the mesh;
+   extrapolated to \(\Delta t\to0\), \(Re_c \approx 49.0\) for a
+   second-order time error (BDF2; the order is not verified) or 49.3 for a
+   first-order one.
+   The training range therefore ends at about \(Re = 39\). See
+   `verification/onset/ONSET.md`.
 3. **Regenerate** `verification/CONVERGENCE.md` and drop the 2D-2 / 2D-3 pass
-   criteria from the milestone.
+   criteria from the milestone. *Done:* the report marks 2D-1 as the
+   acceptance criterion and the transient cases as reference only.
 
 **Exit criterion:** 2D-1 passes on the production setting, the onset \(Re\)
 is recorded, and the test suite is green.
@@ -126,6 +137,10 @@ of each sample):
 **Geometric validity checks** (reject the shape if any fails): inside the
 design box, minimum feature size, minimum gap between bodies, no
 self-intersections, and area within a set range.
+
+**Production mesh on new shapes.** For a few shapes of every family, check
+that \(C_D\) changes by less than 0.5 % from refinement 1 to 2 (moved here
+from §1.1).
 
 **Per-sample quality checks** (computed cheaply for every case, stored, and
 used to reject bad samples):
@@ -248,9 +263,22 @@ Notes:
   at a similar magnitude. Then compare with an adaptive scheme
   (gradient-norm balancing or learning-rate annealing). Log every term and
   weight.
-- **Physics terms without data.** The physics terms should also be evaluated
-  on shapes without FEM data (cheap to generate). That is where they add
-  information beyond the data term.
+- **Physics terms without data.** The physics terms are also evaluated on
+  shapes without FEM data (cheap to generate: only the SDF is needed). That
+  is where they add information beyond the data term. This is a separate
+  training stage, see below.
+
+**Training stages.**
+
+1. **Supervised:** labelled shapes only, data + BC loss, until the
+   validation error flattens.
+2. **Physics-informed:** add the mass, incompressibility (and optionally
+   momentum) terms on the labelled shapes.
+3. **Data-free physics:** mix batches of labelled shapes (all terms) with
+   batches of unlabelled shapes (BC, mass, incompressibility and momentum
+   only). Keep a fixed fraction of labelled samples in every epoch so the data
+   term anchors the solution. Unlabelled shapes come from the same generators
+   as the labelled ones, plus shapes visited by the optimizer (§9).
 
 **Training.**
 
@@ -277,7 +305,8 @@ Notes:
 **Parameters.**
 
 - Shapes from the families in §2.
-- \(Re\) from 1 up to about 80 % of the onset value found in §1. Vary only
+- \(Re\) from 1 up to about 80 % of the onset value found in §1
+  (\(Re_c\approx49\), so \(Re \lesssim 39\)). Vary only
   \(\bar U\) (fixed \(\nu\)), and sample it log-uniformly.
 
 **Sampling design.** Draw shape parameters and \(Re\) with a Sobol sequence
@@ -294,7 +323,9 @@ per family, not a full factorial grid.
   Report each separately.
 
 **Size.** Start with about 1000 cases, then scale to 5000 if the learning
-curve has not flattened.
+curve has not flattened. In addition, generate an **unlabelled** set of
+5–10× as many shapes (SDF and inputs only, no FEM solve) for training
+stage 3 (§5).
 
 ---
 
@@ -378,5 +409,5 @@ starting shape.
 | M2 | Arbitrary shapes, grid extraction, QoI module (§2–§4) | All shape families mesh and solve; per-sample QA in place; control-volume \(C_D\) on grid within 1 % of FEM |
 | M3 | Dataset v1 on the workstation (§6, §7) | About 1000 cases with QA; documented schema; splits fixed |
 | M4 | Baseline U-Net, data loss only (§5) | Relative \(L^2\) error < 5 % on \(u\) and < 10 % on \(p\) on the in-distribution test set; \(C_D\) error < 3 % |
-| M5 | Physics loss terms and ablations (§5) | Effect of each term on accuracy, residuals and OOD error reported; chosen loss configuration recorded |
+| M5 | Physics loss terms, data-free training stage and ablations (§5) | Effect of each term and of the data-free stage on accuracy, residuals and OOD error reported; chosen loss configuration recorded |
 | M6 | Gradient validation and surrogate-based optimization (§8, §9) | Gradient cosine similarity > 0.9 on test shapes; FEM-verified optimum within a few percent of the reference |

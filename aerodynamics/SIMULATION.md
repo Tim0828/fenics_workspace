@@ -310,13 +310,16 @@ evaluated in the closest cell.
 
 The solver is checked against the DFG benchmarks (`benchmarks.py`). Results
 are in [verification/](verification/); `python -m aerodynamics.benchmarks --report`
-writes the convergence table `verification/CONVERGENCE.md`.
+writes the convergence table
+[verification/CONVERGENCE.md](verification/CONVERGENCE.md). The project is
+restricted to steady flow, so only 2D-1 is an acceptance criterion. The
+production mesh is refinement 1 (`geometry.PRODUCTION_MESH`).
 
 | Case | Setup | Status |
 |---|---|---|
-| 2D-1 | steady, $\bar U=0.2$, $Re=20$ | Passes from refinement 1. At refinement 3: $C_D=5.57953$ (ref. 5.57954), $C_L=0.0106191$ (ref. 0.0106189), $\Delta p=0.117531$ (ref. 0.117520) |
-| 2D-2 | periodic shedding, $\bar U=1$, $Re=100$ | Refinement 1 is too coarse in the wake: at $\Delta t=0.0025$, $C_{L,\max}=0.976$ is below the range $[0.99,1.01]$. Refinement 2 still to run |
-| 2D-3 | $f(t)=\sin(\pi t/8)$ | $C_{D,\max}$ and $\Delta p(8)$ in range. $C_{L,\max}$ converges 0.517 → 0.498 → 0.493 for $\Delta t$ = 0.005 → 0.00125 at refinement 1, against the range $[0.47,0.49]$. Refinement 2 still to run |
+| 2D-1 | steady, $\bar U=0.2$, $Re=20$ | **Acceptance criterion.** Passes from refinement 1 ($C_D$ +0.01 %, $C_L$ −0.34 %, $\Delta p$ −0.02 %). At refinement 3: $C_D=5.57953$ (ref. 5.57954), $C_L=0.0106191$ (ref. 0.0106189), $\Delta p=0.117531$ (ref. 0.117520) |
+| 2D-2 | periodic shedding, $\bar U=1$, $Re=100$ | Reference only (transient). At refinement 1 and $\Delta t=0.0025$, $C_{L,\max}=0.976$ is below the range $[0.99,1.01]$: the wake mesh is too coarse for shedding |
+| 2D-3 | $f(t)=\sin(\pi t/8)$ | Reference only (transient). $C_{D,\max}$ and $\Delta p(8)$ in range. $C_{L,\max}$ converges 0.517 → 0.498 → 0.493 for $\Delta t$ = 0.005 → 0.00125 at refinement 1, against the range $[0.47,0.49]$ |
 
 Unit tests (`python -m pytest aerodynamics/tests`) cover:
 
@@ -337,6 +340,7 @@ aerodynamics/
 ├── geometry.py            geometry, mesh, boundary tags
 ├── solver.py              Navier–Stokes solver, forces, point evaluation
 ├── benchmarks.py          DFG 2D-1/2D-2/2D-3 runs and convergence report
+├── onset.py               shedding onset (critical Re) from growth rates
 ├── generate_pinn_data.py  PINN reference data (.npz per case)
 ├── tests/                 pytest suite (coarse meshes, ~5 s)
 ├── verification/          benchmark results (.json, force histories .npz)
@@ -379,6 +383,24 @@ aerodynamics/
 - `REFERENCES`: reference values and acceptance ranges.
 - `assess`: pass/fail per QoI.
 - `report`: Markdown convergence table.
+
+**`onset.py`**
+
+- `run(Re, ...)`: steady solve, small cross-flow perturbation, time
+  marching with constant inflow; returns the lift history.
+- `envelope_peaks`, `fit_growth`: growth rate $\sigma$ and frequency of the
+  lift deviation, $|C_L - C_{L,\text{steady}}| \propto e^{\sigma t}$, from
+  the envelope peaks in the linear regime (after $5\,D/U$, amplitude between
+  $10^{-8}$ and $0.02$).
+- `critical_reynolds`: $Re_c$ by linear interpolation of $\sigma(Re)$
+  between the two runs that bracket $\sigma = 0$ (a Hopf bifurcation), with a
+  quadratic fit through neighbouring runs as a cross-check.
+- `report`: re-fits the stored histories in memory (`--refit` also rewrites
+  the run files), tabulates $\sigma$ and $St$ per refinement, time step and
+  perturbation amplitude, and extrapolates $Re_c$ to $\Delta t\to0$.
+  Result: $Re_c \approx 49.0$ for a second-order time error (49.3 for first
+  order; the order is not verified). Relative to $\Delta t\to0$, the time step
+  $0.05\,D/U$ lowers $Re_c$ by about 0.7; the mesh changes it by less than 0.1.
 
 **`generate_pinn_data.py`**
 

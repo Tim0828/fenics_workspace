@@ -22,8 +22,8 @@ from dolfinx import fem
 from mpi4py import MPI
 
 from aerodynamics.geometry import (FACET_TAG_NAMES, INLET, OBSTACLE, OUTLET,
-                                   WALLS, ChannelGeometry, MeshSettings,
-                                   build_mesh, mesh_hash)
+                                   WALLS, PRODUCTION_MESH, ChannelGeometry,
+                                   MeshSettings, build_mesh, mesh_hash)
 from aerodynamics.solver import (MUMPS, ChannelFlow, PointEvaluator,
                                  parabolic_profile, sine_ramp)
 
@@ -67,6 +67,10 @@ SCHEMA = {
     "metadata": ((), "U", "-", "JSON: parameters, scales, mesh, provenance"),
 }
 TRANSIENT_ONLY = ("initial_velocity", "initial_pressure")
+# Shedding onset of the DFG cylinder in this channel (plan §1.2), extrapolated
+# to dt -> 0: 49.0 for a second-order time error, 49.3 for first order; the
+# mesh changes it by < 0.1. See verification/onset/ONSET.md.
+CRITICAL_RE = 49.0
 PRESSURE_REFERENCE = "pressure at the inlet centreline (0, H/2), same time"
 
 
@@ -341,7 +345,8 @@ def choose_mode(requested: str, reynolds: float, critical: float) -> str:
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=Path("aero_data"))
-    parser.add_argument("--refinement", type=float, default=1.0,
+    parser.add_argument("--refinement", type=float,
+                        default=PRODUCTION_MESH.refinement,
                         help="mesh refinement level (see MeshSettings)")
     parser.add_argument("--obstacle-radius", type=float, nargs="+",
                         default=[0.05])
@@ -350,9 +355,8 @@ def parse_args(argv=None):
     parser.add_argument("--viscosity", type=float, default=0.001)
     parser.add_argument("--mode", choices=("auto", "steady", "transient"),
                         default="auto")
-    parser.add_argument("--critical-re", type=float, default=45.0,
-                        help="steady below, transient at or above (provisional"
-                             " value; to be determined empirically, plan s.5)")
+    parser.add_argument("--critical-re", type=float, default=CRITICAL_RE,
+                        help="steady below, transient at or above")
     parser.add_argument("--final-time", type=float, default=12.0)
     parser.add_argument("--dt", type=float, default=0.005)
     parser.add_argument("--ramp-time", type=float, default=1.0)
