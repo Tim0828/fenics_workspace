@@ -340,6 +340,7 @@ aerodynamics/
 ├── geometry.py            geometry, mesh, boundary tags
 ├── solver.py              Navier–Stokes solver, forces, point evaluation
 ├── benchmarks.py          DFG 2D-1/2D-2/2D-3 runs and convergence report
+├── onset.py               shedding onset (critical Re) from growth rates
 ├── generate_pinn_data.py  PINN reference data (.npz per case)
 ├── tests/                 pytest suite (coarse meshes, ~5 s)
 ├── verification/          benchmark results (.json, force histories .npz)
@@ -382,6 +383,14 @@ aerodynamics/
 - `REFERENCES`: reference values and acceptance ranges.
 - `assess`: pass/fail per QoI.
 - `report`: Markdown convergence table.
+
+**`onset.py`**
+
+- `run(Re, ...)`: steady solve, small antisymmetric perturbation, time
+  marching with constant inflow; fits the growth rate $\sigma$ of the lift
+  envelope, $|C_L - C_{L,\text{steady}}| \propto e^{\sigma t}$.
+- `critical_reynolds`: linear fit of $\sigma(Re)$; the root is $Re_c$
+  (a Hopf bifurcation, so $\sigma$ is linear in $Re$ near the onset).
 
 **`generate_pinn_data.py`**
 

@@ -67,6 +67,9 @@ SCHEMA = {
     "metadata": ((), "U", "-", "JSON: parameters, scales, mesh, provenance"),
 }
 TRANSIENT_ONLY = ("initial_velocity", "initial_pressure")
+# Shedding onset of the DFG cylinder in this channel (plan §1.2): 48.7 at
+# refinement 1 and 48.4 at refinement 2, see verification/onset/ONSET.md.
+CRITICAL_RE = 48.5
 PRESSURE_REFERENCE = "pressure at the inlet centreline (0, H/2), same time"
 
 
@@ -351,9 +354,8 @@ def parse_args(argv=None):
     parser.add_argument("--viscosity", type=float, default=0.001)
     parser.add_argument("--mode", choices=("auto", "steady", "transient"),
                         default="auto")
-    parser.add_argument("--critical-re", type=float, default=45.0,
-                        help="steady below, transient at or above (provisional"
-                             " value; to be determined empirically, plan s.5)")
+    parser.add_argument("--critical-re", type=float, default=CRITICAL_RE,
+                        help="steady below, transient at or above")
     parser.add_argument("--final-time", type=float, default=12.0)
     parser.add_argument("--dt", type=float, default=0.005)
     parser.add_argument("--ramp-time", type=float, default=1.0)

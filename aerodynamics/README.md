@@ -10,6 +10,7 @@ discretisation and code structure. Run everything from the repository root.
 | `geometry.py` | Channel geometry, Gmsh mesh with refinement fields, curved (P2) obstacle, boundary tags from physical groups |
 | `solver.py` | Taylor–Hood Navier–Stokes solver: steady Newton with continuation, BDF2 time stepping, surface and volume forces, MPI-safe point evaluation |
 | `benchmarks.py` | DFG 2D-1 / 2D-2 / 2D-3 verification runs and convergence report |
+| `onset.py` | Shedding onset (critical Re) from perturbation growth rates |
 | `generate_pinn_data.py` | Writes one `.npz` archive per case |
 | `verification/` | Benchmark results and `CONVERGENCE.md` |
 
@@ -27,8 +28,8 @@ discretisation and code structure. Run everything from the repository root.
   the initial and boundary data are compatible. Velocity and pressure are both
   at `t_{n+1}`.
 - The regime follows from `Re = U_mean D / nu`: steady below `--critical-re`,
-  transient otherwise. The default 45 is provisional until the onset in this
-  channel has been determined (plan §5).
+  transient otherwise. The default 48.5 is the measured shedding onset of the
+  DFG cylinder in this channel (`verification/onset/ONSET.md`).
 
 ## Tests and verification
 
@@ -38,6 +39,8 @@ python -m aerodynamics.benchmarks 2d1 --refinement 1 2 3
 python -m aerodynamics.benchmarks 2d3 --refinement 1 --dt 0.0025 0.00125
 python -m aerodynamics.benchmarks 2d2 --refinement 1 --dt 0.0025 --final-time 15
 python -m aerodynamics.benchmarks --report   # writes verification/CONVERGENCE.md
+python -m aerodynamics.onset 40 45 50 55 60   # growth rates near the shedding onset
+python -m aerodynamics.onset --report         # writes verification/onset/ONSET.md
 ```
 
 ## Generating data

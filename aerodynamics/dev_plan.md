@@ -87,6 +87,10 @@ What is left now that the scope is steady flow:
 2. **Shedding onset.** Determine the \(Re\) at which shedding starts for the
    DFG cylinder in this channel, using a few transient runs at
    \(Re = 40\)–\(90\). This sets the upper end of the \(Re\) range in §6.
+   *Done* (`onset.py`): the growth rate of a small perturbation of the steady
+   flow changes sign at \(Re_c = 48.7\) (refinement 1) and 48.4
+   (refinement 2), so \(Re_c \approx 48.5\). The training range therefore
+   ends at about \(Re = 39\). See `verification/onset/ONSET.md`.
 3. **Regenerate** `verification/CONVERGENCE.md` and drop the 2D-2 / 2D-3 pass
    criteria from the milestone. *Done:* the report marks 2D-1 as the
    acceptance criterion and the transient cases as reference only.
@@ -296,7 +300,8 @@ Notes:
 **Parameters.**
 
 - Shapes from the families in §2.
-- \(Re\) from 1 up to about 80 % of the onset value found in §1. Vary only
+- \(Re\) from 1 up to about 80 % of the onset value found in §1
+  (\(Re_c\approx48.5\), so \(Re \lesssim 39\)). Vary only
   \(\bar U\) (fixed \(\nu\)), and sample it log-uniformly.
 
 **Sampling design.** Draw shape parameters and \(Re\) with a Sobol sequence
