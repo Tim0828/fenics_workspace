@@ -128,3 +128,20 @@ def test_report_refits_in_memory_and_skips_runs_without_history(tmp_path):
     onset.report(tmp_path, write=True)
     assert json.loads((tmp_path / "re50_ref1.json").read_text())["sigma_hat"] == \
         pytest.approx(0.05, abs=1e-3)
+
+
+def test_report_groups_amplitudes_and_survives_corrupt_runs(tmp_path):
+    for re in (45.0, 50.0):
+        store_run(tmp_path, re, 0.05, 0.01 * (re - 48.0))
+        t, s = signal(0.01 * (re - 47.0))
+        record = {"reynolds": re, "refinement": 1.0, "dt_hat": 0.05,
+                  "lift_steady": 0.0, "perturbation_amplitude": 2e-4}
+        (tmp_path / f"re{re:g}_ref1_amp0.0002.json").write_text(json.dumps(record))
+        np.savez(tmp_path / f"re{re:g}_ref1_amp0.0002_history.npz", time_hat=t, lift=s)
+    (tmp_path / "re55_ref1.json").write_text("{not json")
+    text = onset.report(tmp_path)
+    assert "re55_ref1.json: skipped" in text
+    summary = json.loads((tmp_path / "summary.json").read_text())
+    assert summary["refinement_1_dt_0.05"]["critical_reynolds"] == pytest.approx(48.0, abs=0.01)
+    assert summary["refinement_1_dt_0.05_amplitude_0.0002"]["critical_reynolds"] == \
+        pytest.approx(47.0, abs=0.01)
