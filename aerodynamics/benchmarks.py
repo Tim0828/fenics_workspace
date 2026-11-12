@@ -21,7 +21,8 @@ from pathlib import Path
 import numpy as np
 from mpi4py import MPI
 
-from aerodynamics.geometry import ChannelGeometry, MeshSettings, build_mesh
+from aerodynamics.geometry import (PRODUCTION_MESH, ChannelGeometry,
+                                   MeshSettings, build_mesh)
 from aerodynamics.solver import (ChannelFlow, PointEvaluator, dfg_2d3,
                                  sine_ramp)
 
@@ -249,7 +250,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("case", nargs="?", choices=tuple(REFERENCES))
-    parser.add_argument("--refinement", type=float, nargs="+", default=[1.0])
+    parser.add_argument("--refinement", type=float, nargs="+",
+                        default=[PRODUCTION_MESH.refinement])
     parser.add_argument("--dt", type=float, nargs="+", default=[0.005])
     parser.add_argument("--final-time", type=float, default=12.0,
                         help="2D-2 only")

@@ -80,9 +80,10 @@ See [SIMULATION.md](SIMULATION.md) for the equations and the code structure.
 
 What is left now that the scope is steady flow:
 
-1. **Production mesh setting.** Refinement 1 meets the 2D-1 targets. Confirm
-   it on a few non-circular shapes once §2 exists (C_D change < 0.5 % from
-   refinement 1 to 2) and record it as the default.
+1. **Production mesh setting.** *Done:* refinement 1 meets the 2D-1 targets
+   and is recorded as `geometry.PRODUCTION_MESH`, the default of all
+   scripts. Confirming it on non-circular shapes (C_D change < 0.5 % from
+   refinement 1 to 2) moves to §2, where those shapes are introduced.
 2. **Shedding onset.** Determine the \(Re\) at which shedding starts for the
    DFG cylinder in this channel, using a few transient runs at
    \(Re = 40\)–\(90\). This sets the upper end of the \(Re\) range in §6.
@@ -126,6 +127,10 @@ of each sample):
 **Geometric validity checks** (reject the shape if any fails): inside the
 design box, minimum feature size, minimum gap between bodies, no
 self-intersections, and area within a set range.
+
+**Production mesh on new shapes.** For a few shapes of every family, check
+that \(C_D\) changes by less than 0.5 % from refinement 1 to 2 (moved here
+from §1.1).
 
 **Per-sample quality checks** (computed cheaply for every case, stored, and
 used to reject bad samples):

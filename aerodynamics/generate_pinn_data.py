@@ -22,8 +22,8 @@ from dolfinx import fem
 from mpi4py import MPI
 
 from aerodynamics.geometry import (FACET_TAG_NAMES, INLET, OBSTACLE, OUTLET,
-                                   WALLS, ChannelGeometry, MeshSettings,
-                                   build_mesh, mesh_hash)
+                                   WALLS, PRODUCTION_MESH, ChannelGeometry,
+                                   MeshSettings, build_mesh, mesh_hash)
 from aerodynamics.solver import (MUMPS, ChannelFlow, PointEvaluator,
                                  parabolic_profile, sine_ramp)
 
@@ -341,7 +341,8 @@ def choose_mode(requested: str, reynolds: float, critical: float) -> str:
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=Path("aero_data"))
-    parser.add_argument("--refinement", type=float, default=1.0,
+    parser.add_argument("--refinement", type=float,
+                        default=PRODUCTION_MESH.refinement,
                         help="mesh refinement level (see MeshSettings)")
     parser.add_argument("--obstacle-radius", type=float, nargs="+",
                         default=[0.05])
