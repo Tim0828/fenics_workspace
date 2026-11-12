@@ -383,16 +383,23 @@ def union(shapes: list[Shape], resolution: float = 1e-3) -> Shape:
     # Corners of the parts survive as vertices; mark vertices that are close
     # to a part corner, and intersections that turn sharply.
     corners = []
-    part_corners = np.vstack([s.curves[i][c] for s in shapes
-                              for i, c in enumerate(s.corners) if len(c)]
-                             or [np.empty((0, 2))])
+    # Part corners that stay exposed, i.e. do not lie inside another part.
+    # The contour cuts sharp tips back by a few resolutions, so membership
+    # is decided by the parts, not by the distance to the contour.
+    exposed = []
+    for k, part in enumerate(shapes):
+        for i, c in enumerate(part.corners):
+            for p in part.curves[i][c]:
+                if all(signed_distance(other, p[None])[0] > -resolution
+                       for j, other in enumerate(shapes) if j != k):
+                    exposed.append(p)
     for curve in curves:
         sharp = set(_rounded_corners(curve).tolist())
-        for p in part_corners:
-            # Only corners that survive on this curve; a corner buried inside
-            # another part (or on another body) is not a corner here.
+        for p in exposed:
+            # Snap to this curve only if it is the curve the corner is on
+            # (separate bodies are at least min_gap = 2 cm apart).
             distance = np.linalg.norm(curve - p, axis=1)
-            if distance.min() < 3 * resolution:
+            if distance.min() < 10 * resolution:
                 sharp.add(int(np.argmin(distance)))
         corners.append(_thin_corners(curve, np.array(sorted(sharp), dtype=int),
                                      4 * resolution))

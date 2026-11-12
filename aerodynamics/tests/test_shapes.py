@@ -106,3 +106,16 @@ def test_union_junction_neck_is_checked_for_thickness():
                          shapes.superellipse((0.3999, 0.2), 0.05, 0.03)])
     assert len(neck.curves) == 1
     assert "feature thinner than min_feature" in check_shape(neck)
+
+
+@pytest.mark.parametrize("chord, thickness", [(0.08, 0.08), (0.12, 0.08), (0.2, 0.08)])
+def test_union_keeps_the_exposed_trailing_edge_of_a_thin_airfoil(chord, thickness):
+    # The contour cuts a thin trailing edge back by 3-5 mm; it is still a
+    # corner of the union because it does not lie inside the other part.
+    airfoil = shapes.naca((0.3, 0.2), chord, 0.0, 0.4, thickness, 0.26)
+    leading_edge = airfoil.curves[0][np.argmax(np.linalg.norm(
+        airfoil.curves[0] - airfoil.curves[0][airfoil.corners[0][0]], axis=1))]
+    merged = shapes.union([airfoil, shapes.superellipse(leading_edge, 0.02, 0.02)])
+    trailing_edge = airfoil.curves[0][airfoil.corners[0][0]]
+    corners = np.vstack([c[k] for c, k in zip(merged.curves, merged.corners)])
+    assert np.linalg.norm(corners - trailing_edge, axis=1).min() < 0.008
