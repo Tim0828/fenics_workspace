@@ -114,7 +114,7 @@ def test_merge_releases_memory_maps_before_renaming(tiny, monkeypatch):
         replace(source, target)
 
     monkeypatch.setattr(np.lib.format, "open_memmap", spy)
-    monkeypatch.setattr(dataset.os, "replace", checked_replace)
+    monkeypatch.setattr(os, "replace", checked_replace)
     had_shards = (output / "shards").exists()
     dataset.merge(output)  # (shards -> shards.old,) shards.tmp -> shards
     dataset.merge(output)  # shards -> shards.old, shards.tmp -> shards
@@ -140,9 +140,17 @@ def test_merge_releases_memory_maps_when_interrupted(tiny, monkeypatch):
     def broken_load(*args, **kwargs):
         raise OSError("unreadable case file")
 
+    dataset.merge(output)
+    before = sorted(p.name for p in (output / "shards").rglob("*"))
     monkeypatch.setattr(np.lib.format, "open_memmap", spy)
-    monkeypatch.setattr(dataset.np, "load", broken_load)
-    with pytest.raises(OSError) as error:
+    monkeypatch.setattr(np, "load", broken_load)
+    with pytest.raises(OSError):
         dataset.merge(output)
     assert maps and all(ref() is None for ref in maps)
-    del error
+    # The failed merge left shards.tmp behind but the previous shards intact;
+    # the next merge cleans up and succeeds.
+    assert (output / "shards.tmp").exists()
+    assert sorted(p.name for p in (output / "shards").rglob("*")) == before
+    monkeypatch.undo()
+    dataset.merge(output)
+    assert (output / "shards").is_dir() and not (output / "shards.tmp").exists()
