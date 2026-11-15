@@ -12,6 +12,9 @@ normalised fields ``(B, 3, ny, nx)`` (u, v, p).
   the fluid mask. Pressure is not masked.
 * Inputs whose size is not divisible by ``2 ** (levels - 1)`` are padded
   (replicate) and the output is cropped back.
+* ``checkpoint_levels`` > 0 recomputes the blocks of the finest levels in
+  the backward pass instead of storing their activations (activation
+  checkpointing): at 1024 x 192 the full-resolution levels dominate memory.
 """
 
 from __future__ import annotations
@@ -21,6 +24,7 @@ from dataclasses import asdict, dataclass
 import torch
 import torch.nn.functional as F
 from torch import nn
+from torch.utils.checkpoint import checkpoint
 
 
 @dataclass
@@ -32,6 +36,7 @@ class UNetConfig:
     blocks_per_level: int = 2
     condition_features: int = 1
     condition_dim: int = 64
+    checkpoint_levels: int = 0  # finest levels recomputed in backward
 
     @property
     def levels(self) -> int:
@@ -59,7 +64,9 @@ class ResidualBlock(nn.Module):
         self.conv2 = nn.Conv2d(out_channels, out_channels, 3, padding=1)
         self.skip = (nn.Identity() if in_channels == out_channels
                      else nn.Conv2d(in_channels, out_channels, 1))
-        # Start as an identity-like block: FiLM at (scale 1, shift 0).
+        # FiLM starts as the identity modulation (scale 1, shift 0), so
+        # training starts from an unconditioned U-Net. The Re embedding gets
+        # gradients once FiLM has moved away from zero (after one step).
         nn.init.zeros_(self.film.weight)
         nn.init.zeros_(self.film.bias)
 
@@ -121,20 +128,26 @@ class UNet(nn.Module):
             inputs = F.pad(inputs, (0, pad_x, 0, pad_y), mode="replicate")
         condition = self.condition(reynolds)
 
+        def apply(block, h, level):
+            if level < self.config.checkpoint_levels and self.training:
+                return checkpoint(block, h, condition, use_reentrant=False)
+            return block(h, condition)
+
         h = self.stem(inputs)
         skips = []
         for level, blocks in enumerate(self.down):
             for block in blocks:
-                h = block(h, condition)
+                h = apply(block, h, level)
             skips.append(h)
             if level < len(self.downsample):
                 h = self.downsample[level](h)
         for block in self.middle:
             h = block(h, condition)
         for k, blocks in enumerate(self.up):
+            level = len(self.up) - 1 - k
             h = torch.cat((h, skips[-1 - k]), dim=1)
             for block in blocks:
-                h = block(h, condition)
+                h = apply(block, h, level)
             if k < len(self.upsample):
                 h = self.upsample[k](F.interpolate(h, scale_factor=2, mode="nearest"))
         out = self.head(h)[..., :ny, :nx]

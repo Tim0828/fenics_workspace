@@ -99,7 +99,7 @@ def weight_map(sdf: np.ndarray, x: np.ndarray, y: np.ndarray,
     weight = fluid.astype(np.float32)
     weight += weights.near_body * (fluid & (sdf < weights.near_distance))
     # One wake box behind every body (connected solid region).
-    labels, count = ndimage.label(~fluid)
+    labels, count = ndimage.label(~fluid, structure=np.ones((3, 3)))
     wake = np.zeros_like(fluid)
     for rows, cols in ndimage.find_objects(labels):
         x1 = x[cols.stop - 1]
@@ -125,8 +125,8 @@ def compute_normalisation(root: Path, split: str = "train") -> Normalisation:
         pressure_sq += float((f[2][fluid] ** 2).sum())
         count += int(fluid.sum())
     del fields, sdf
-    if count == 0:
-        raise ValueError(f"No fluid nodes in split {split!r}")
+    if count == 0 or velocity_sq == 0:
+        raise ValueError(f"No fluid nodes or no flow in split {split!r}")
     p_mean = pressure / count
     p_var = pressure_sq / count - p_mean ** 2
     if p_var <= 1e-12 * max(p_mean ** 2, 1.0):

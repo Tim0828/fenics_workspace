@@ -51,3 +51,25 @@ def test_gradients_flow_to_all_parameters():
     out.square().mean().backward()
     missing = [n for n, p in model.named_parameters() if p.grad is None or not p.grad.abs().sum()]
     assert missing == []
+
+
+def test_activation_checkpointing_gives_identical_results():
+    import dataclasses
+    torch.manual_seed(0)
+    plain = UNet(SMALL)
+    for module in plain.modules():
+        if hasattr(module, "film"):
+            torch.nn.init.normal_(module.film.weight, std=0.1)
+    checkpointed = UNet(dataclasses.replace(SMALL, checkpoint_levels=2))
+    checkpointed.load_state_dict(plain.state_dict())
+    inputs, reynolds = torch.randn(2, 4, 16, 64), torch.randn(2, 1)
+    mask = torch.ones(2, 16, 64)
+    outputs = []
+    for model in (plain, checkpointed):
+        model.train()
+        out = model(inputs, reynolds, mask)
+        out.square().mean().backward()
+        outputs.append((out.detach(), {n: p.grad.clone() for n, p in model.named_parameters()}))
+    assert torch.allclose(outputs[0][0], outputs[1][0], atol=1e-6)
+    for name, grad in outputs[0][1].items():
+        assert torch.allclose(grad, outputs[1][1][name], atol=1e-5), name

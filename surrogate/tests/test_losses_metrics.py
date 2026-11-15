@@ -63,3 +63,30 @@ def test_sample_metrics_and_summary():
     summary = summarise(rows)
     assert summary["pressure_l2"]["mean"] == pytest.approx(0.025, rel=1e-6)
     assert set(summary) >= {"velocity_l2", "pressure_l2_near", "drag_error", "lift_error"}
+
+
+def test_charbonnier_is_accurate_in_float32_for_small_residuals():
+    residual = torch.tensor(1e-6, dtype=torch.float32)
+    assert charbonnier(residual, 1e-3).item() == pytest.approx(5e-10, rel=1e-3)
+
+
+def test_data_loss_weights_every_sample_equally():
+    # Sample 0 has one weighted node with error 1, sample 1 has 100 exact
+    # nodes: per-sample averaging gives each sample half of the loss.
+    target = torch.zeros(2, 3, 10, 10)
+    prediction = target.clone()
+    weight = torch.zeros(2, 10, 10)
+    weight[0, 0, 0] = 1.0
+    weight[1] = 1.0
+    prediction[0, 0, 0, 0] = 1.0
+    _, parts = data_loss(prediction, target, weight)
+    assert parts["u"].item() == pytest.approx(charbonnier(torch.tensor(1.0), 1e-3).item() / 2)
+
+
+def test_centred_pressure_error_ignores_a_constant_offset():
+    target = np.random.default_rng(0).normal(size=(3, 4, 4)) + 5.0
+    prediction = target.copy()
+    prediction[2] += 0.7  # pure gauge shift
+    region = np.ones((4, 4), dtype=bool)
+    errors = relative_l2(prediction, target, region)
+    assert errors["pressure"] > 0.05 and errors["pressure_centred"] < 1e-12
