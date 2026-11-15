@@ -324,6 +324,22 @@ Notes:
 
 ### 6. Datasets and splits (M3)
 
+**M3 status: done (2026-11-15).** M3 is the generation of dataset v1 on the
+workstation. Its code (manifest, splits, MPI generation, merge, workstation
+instructions; `dataset.py`, `SCHEMA.md`, README) was built in M2 §3, so M3
+itself was the run:
+
+| Split | Cases | Content |
+|---|---|---|
+| train / validation / test | 720 / 90 / 90 | superellipse, Fourier and union shapes, \(Re \in [1, 39]\) |
+| ood_family | 100 | NACA airfoils (held-out family) |
+| ood_reynolds | 50 | \(Re \in [39, 45]\) |
+| unlabelled | 5000 | shapes without FEM solution, for training stage 3 |
+
+All 6050 cases passed QA (0 failed or rejected). Generation took 18 minutes
+on the workstation. Production settings: 1024 × 192 grid, mesh refinement 1,
+seed 1234 (`data/v1/dataset.json`, not in git).
+
 **Parameters.**
 
 - Shapes from the families in §2.
@@ -425,6 +441,12 @@ within a few percent of the reference optimum, and lower than that of the
 starting shape.
 
 ---
+
+### After the milestones
+
+- Add TensorBoard for experiment tracking (requires adding it to
+  `requirements.txt` and rebuilding the image). Until then, training logs
+  are JSONL files plus matplotlib plots.
 
 ### Milestones
 
