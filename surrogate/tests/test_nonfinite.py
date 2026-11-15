@@ -1,6 +1,8 @@
 """A non-finite loss skips its batch (accumulation group) instead of ending
 an unattended run, unless it keeps happening or occurs in validation."""
 
+import math
+
 import pytest
 import torch
 from torch import nn
@@ -81,3 +83,38 @@ def test_bad_batch_drops_its_accumulation_group():
     assert stats["skipped"] == 1
     assert all(torch.equal(a, b) for a, b in zip(before, model.parameters()))
     assert scheduler.last_epoch == 1
+
+
+def test_intermittent_failures_are_capped_per_epoch():
+    # Every second batch fails: never more than one in a row, but far more
+    # than 5 % of the epoch, so the run stops.
+    config, model, optimizer, scheduler, scaler = setup(calls=range(0, 40, 2), n=40,
+                                                        max_skipped_batches=3)
+    with pytest.raises(FloatingPointError):
+        run_epoch(model, batches(40), config, torch.device("cpu"), optimizer,
+                  scheduler, scaler, log=lambda m: None)
+
+
+def test_diagnostic_finds_the_first_non_finite_module(shards):
+    from torch.utils.data import Subset  # noqa: F401  (used by scan)
+    from surrogate.data import ShardDataset, compute_normalisation
+    from surrogate.diagnose_nonfinite import scan
+    norm = compute_normalisation(shards)
+    data = ShardDataset(shards, "train", norm, flip=True)
+    torch.manual_seed(0)
+    model = UNet(MODEL).eval()
+    target = model.down[0][0].conv2
+    calls = {"n": 0}
+
+    def poison(module, inputs, output):
+        calls["n"] += 1
+        return output * float("inf") if calls["n"] == 3 else output
+
+    target.register_forward_hook(poison)
+    stats, bad, seen = scan(model, data, torch.device("cpu"), amp=False,
+                            batch_size=1, workers=0, limit=4)
+    assert seen == 4
+    # Strided: originals (first half) and mirrored copies (second half).
+    assert {i for item in bad for i in item["indices"]} <= set(range(len(data)))
+    assert len(bad) == 1 and bad[0]["first_module"] == "down.0.0.conv2"
+    assert not math.isfinite(stats["down.0.0.conv2"]["max"])

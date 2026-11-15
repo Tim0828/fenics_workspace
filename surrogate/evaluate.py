@@ -32,7 +32,9 @@ def load_run(run: Path, device: torch.device, checkpoint: str = "best"):
     config = TrainConfig.from_dict(yaml.safe_load((run / "config.yaml").read_text()))
     normalisation = Normalisation(**json.loads((run / "normalisation.json").read_text()))
     model = UNet(config.model).to(device)
-    state = torch.load(run / "checkpoints" / f"{checkpoint}.pt", map_location=device)
+    # Load on the CPU: last.pt also holds the optimizer state, which would
+    # otherwise occupy GPU memory for nothing.
+    state = torch.load(run / "checkpoints" / f"{checkpoint}.pt", map_location="cpu")
     model.load_state_dict(state["model"])
     model.eval()
     return config, normalisation, model, state["epoch"]

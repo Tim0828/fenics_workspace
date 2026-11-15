@@ -141,8 +141,15 @@ def to_device(batch: dict, device: torch.device) -> dict:
 
 
 def run_epoch(model, loader, config: TrainConfig, device, optimizer=None,
-              scheduler=None, scaler=None) -> dict:
-    """One pass over ``loader``; trains if ``optimizer`` is given."""
+              scheduler=None, scaler=None, log=print) -> dict:
+    """One pass over ``loader``; trains if ``optimizer`` is given.
+
+    A non-finite training loss skips its accumulation group (logged with the
+    sample indices). The run still stops after more than
+    ``max_skipped_batches`` non-finite batches in a row or more than 5 % of
+    an epoch, and on any non-finite validation loss: validation compares
+    epochs, so it must see every sample.
+    """
     training = optimizer is not None
     model.train(training)
     use_amp = config.amp and device.type == "cuda"
@@ -164,15 +171,20 @@ def run_epoch(model, loader, config: TrainConfig, device, optimizer=None,
             # which GradScaler does not cover) skips the batch's accumulation
             # group; a run that keeps producing them stops.
             finite = bool(torch.isfinite(loss))
-            if finite:
+            if finite and not discard:
                 consecutive = 0
-            else:
+            if not finite:
+                samples = batch["index"].tolist() if "index" in batch else "?"
                 skipped += 1
                 consecutive += 1
-                if not training or consecutive > config.max_skipped_batches:
+                limit = max(config.max_skipped_batches, 0.05 * len(loader))
+                if (not training or consecutive > config.max_skipped_batches
+                        or skipped > limit):
                     raise FloatingPointError(
                         f"Non-finite loss {loss.item()} ({consecutive} in a row, "
-                        f"{skipped} in this epoch, batch {batches})")
+                        f"{skipped} in this epoch, batch {batches}, samples {samples})")
+                log(f"non-finite loss in batch {batches} (samples {samples}): "
+                    "skipping its group")
                 discard = True
             if training:
                 # Average over the batches of the group; the last group of an
@@ -198,7 +210,8 @@ def run_epoch(model, loader, config: TrainConfig, device, optimizer=None,
                     totals[name] += value.item()
                 counted += 1
             batches += 1
-    return {**{k: v / max(counted, 1) for k, v in totals.items()}, "skipped": skipped}
+    return {**{k: (v / counted if counted else math.nan) for k, v in totals.items()},
+            "skipped": skipped}
 
 
 def save_atomic(data: dict, path: Path):
@@ -299,7 +312,7 @@ def train(config: TrainConfig, resume: bool = False, log=print) -> Path:
         train_loader.sampler.epoch = epoch
         started = time.perf_counter()
         train_stats = run_epoch(model, train_loader, config, device, optimizer,
-                                scheduler, scaler)
+                                scheduler, scaler, log=log)
         validation_stats = run_epoch(model, validation_loader, config, device)
         row = {"epoch": epoch, "train": train_stats, "validation": validation_stats,
                "learning_rate": scheduler.get_last_lr()[0],

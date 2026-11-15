@@ -11,7 +11,15 @@ of GPU memory with the default batch size 1.
 
 Reading the output: if the fp16 pass has non-finite samples and the float32
 pass has none, the cause is an fp16 overflow at the reported first module.
-If float32 is non-finite too, the cause is in the weights or the data.
+If float32 is non-finite too, the cause is in the weights or the data. The
+checkpoint precedes the epoch that failed, so a clean scan does not rule out
+an overflow: the largest |output| per module against the fp16 limit (65504)
+shows how close each layer is. A non-finite value is attributed to the
+innermost module that returns it; plain operations such as ``x + skip`` are
+not modules, so they show up as the enclosing block.
+
+``--limit`` takes every k-th sample, so original and mirrored cases are both
+scanned. Meant for the GPU: CPU fp16 autocast covers different operations.
 """
 
 from __future__ import annotations
@@ -21,7 +29,7 @@ import math
 from pathlib import Path
 
 import torch
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, Subset
 
 from surrogate.data import ShardDataset
 from surrogate.evaluate import load_run
@@ -61,10 +69,19 @@ def collect(records: list) -> list[tuple[str, torch.dtype, float]]:
 
 @torch.no_grad()
 def scan(model, dataset, device, amp: bool, batch_size: int, workers: int,
-         limit: int | None):
-    """Per-module maxima, bad samples and the first non-finite module."""
+         limit: int | None, loss_epsilon: float = 1e-3,
+         channel_weights=(1.0, 1.0, 1.0)):
+    """Per-module maxima, bad samples and the first non-finite module.
+
+    With ``limit``, every k-th sample is used, which covers both the original
+    (first half) and the mirrored (second half) samples.
+    """
     records, handles = watch(model)
-    loader = DataLoader(dataset, batch_size=batch_size, shuffle=False,
+    subset = dataset
+    if limit and limit < len(dataset):
+        stride = -(-len(dataset) // limit)
+        subset = Subset(dataset, range(0, len(dataset), stride))
+    loader = DataLoader(subset, batch_size=batch_size, shuffle=False,
                         num_workers=workers)
     stats: dict[str, dict] = {}
     bad: list[dict] = []
@@ -75,15 +92,17 @@ def scan(model, dataset, device, amp: bool, batch_size: int, workers: int,
             with torch.autocast(device_type=device.type, dtype=torch.float16,
                                 enabled=amp):
                 prediction = model(batch["inputs"], batch["reynolds"], batch["mask"])
-            loss, _ = data_loss(prediction, batch["target"], batch["weight"])
+            loss, _ = data_loss(prediction, batch["target"], batch["weight"],
+                                loss_epsilon, channel_weights)
             rows = collect(records)
             indices = batch["index"].tolist()
             first = next((r for r in rows if not math.isfinite(r[2])), None)
             for name, dtype, value in rows:
                 entry = stats.setdefault(name, {"dtype": dtype, "max": 0.0, "index": None})
-                if not math.isfinite(value) or value > entry["max"]:
-                    if math.isfinite(entry["max"]):  # keep the first non-finite sample
-                        entry.update(max=value, index=indices)
+                # Keep the first non-finite sample once one has been seen.
+                if math.isfinite(entry["max"]) and (not math.isfinite(value)
+                                                    or value > entry["max"]):
+                    entry.update(max=value, index=indices)
             if first is not None or not bool(torch.isfinite(loss)):
                 cases = [dataset.case(i) for i in indices]
                 bad.append({"indices": indices,
@@ -91,8 +110,6 @@ def scan(model, dataset, device, amp: bool, batch_size: int, workers: int,
                             "loss": float(loss),
                             "first_module": first[0] if first else None})
             seen += len(indices)
-            if limit and seen >= limit:
-                break
     finally:
         for handle in handles:
             handle.remove()
@@ -129,6 +146,8 @@ def main(argv=None):
     device = resolve_device(args.device)
     config, normalisation, model, epoch = load_run(args.run, device, args.checkpoint)
     print(f"{args.checkpoint}.pt of epoch {epoch} on {device}")
+    if device.type != "cuda":
+        print("note: CPU fp16 autocast differs from CUDA; run this on the GPU")
     dataset = ShardDataset(config.data, args.split, normalisation, flip=True,
                            weights=config.weights)
 
@@ -144,7 +163,8 @@ def main(argv=None):
     for amp in (True, False):
         title = "fp16 autocast" if amp else "float32"
         stats, bad, seen = scan(model, dataset, device, amp, args.batch_size,
-                                args.workers, args.limit)
+                                args.workers, args.limit, config.loss_epsilon,
+                                config.channel_weights)
         results[amp] = report(title, stats, bad, seen, args.top)
     print("\n=== fp16 vs float32 maxima (modules above 1e3 in fp16) ===")
     for name, entry in results[True].items():
