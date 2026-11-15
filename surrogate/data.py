@@ -28,6 +28,7 @@ from pathlib import Path
 
 import numpy as np
 import torch
+from scipy import ndimage
 from torch.utils.data import Dataset
 
 REFERENCE_LENGTH = 0.1  # L_ref of the FEM data (aerodynamics.geometry)
@@ -49,8 +50,8 @@ class Normalisation:
     def encode(self, fields: np.ndarray) -> np.ndarray:
         """Physical (nondimensional) fields -> network targets."""
         out = np.empty_like(fields, dtype=np.float32)
-        out[:2] = fields[:2] / self.velocity_scale
-        out[2] = (fields[2] - self.pressure_mean) / self.pressure_scale
+        out[..., :2, :, :] = fields[..., :2, :, :] / self.velocity_scale
+        out[..., 2, :, :] = (fields[..., 2, :, :] - self.pressure_mean) / self.pressure_scale
         return out
 
     def decode(self, target):
@@ -65,7 +66,7 @@ class Normalisation:
         return (np.log(reynolds) - self.log_reynolds_mean) / self.log_reynolds_scale
 
 
-@dataclass
+@dataclass(frozen=True)
 class Weights:
     """Data-loss weights per node (plan §5)."""
 
@@ -86,8 +87,9 @@ def read_split(root: Path, split: str) -> tuple[dict, list[dict], Path]:
 
 
 def smooth_mask(sdf: np.ndarray, width: float) -> np.ndarray:
-    """0 inside the obstacle, 1 in the fluid, tanh transition over ``width``."""
-    return (0.5 * (1.0 + np.tanh(sdf / width))).astype(np.float32)
+    """tanh(max(sdf, 0) / width): exactly 0 on the wall and inside the
+    obstacle, about 0.76 one grid spacing into the fluid, 1 far away."""
+    return np.tanh(np.maximum(sdf, 0.0) / width).astype(np.float32)
 
 
 def weight_map(sdf: np.ndarray, x: np.ndarray, y: np.ndarray,
@@ -96,15 +98,16 @@ def weight_map(sdf: np.ndarray, x: np.ndarray, y: np.ndarray,
     fluid = sdf > 0
     weight = fluid.astype(np.float32)
     weight += weights.near_body * (fluid & (sdf < weights.near_distance))
-    solid = ~fluid
-    if solid.any():
-        rows, cols = np.nonzero(solid)
-        x0, x1 = x[cols].min(), x[cols].max()
-        y0, y1 = y[rows].min(), y[rows].max()
-        wake = ((x[None, :] > x1) & (x[None, :] < x1 + weights.wake_length)
-                & (y[:, None] > y0 - weights.wake_margin)
-                & (y[:, None] < y1 + weights.wake_margin))
-        weight += weights.wake * (fluid & wake)
+    # One wake box behind every body (connected solid region).
+    labels, count = ndimage.label(~fluid)
+    wake = np.zeros_like(fluid)
+    for rows, cols in ndimage.find_objects(labels):
+        x1 = x[cols.stop - 1]
+        y0, y1 = y[rows.start], y[rows.stop - 1]
+        wake |= ((x[None, :] > x1) & (x[None, :] < x1 + weights.wake_length)
+                 & (y[:, None] > y0 - weights.wake_margin)
+                 & (y[:, None] < y1 + weights.wake_margin))
+    weight += weights.wake * (fluid & wake)
     return weight
 
 
@@ -122,26 +125,33 @@ def compute_normalisation(root: Path, split: str = "train") -> Normalisation:
         pressure_sq += float((f[2][fluid] ** 2).sum())
         count += int(fluid.sum())
     del fields, sdf
+    if count == 0:
+        raise ValueError(f"No fluid nodes in split {split!r}")
     p_mean = pressure / count
+    p_var = pressure_sq / count - p_mean ** 2
+    if p_var <= 1e-12 * max(p_mean ** 2, 1.0):
+        raise ValueError("Degenerate pressure statistics (constant pressure)")
     log_re = np.log([c["reynolds"] for c in cases])
+    if np.ptp(log_re) == 0:
+        raise ValueError("At least two distinct Re values are needed")
     return Normalisation(
         velocity_scale=float(np.sqrt(velocity_sq / (2 * count))),
         pressure_mean=float(p_mean),
-        pressure_scale=float(np.sqrt(max(pressure_sq / count - p_mean ** 2, 1e-12))),
+        pressure_scale=float(np.sqrt(p_var)),
         log_reynolds_mean=float(log_re.mean()),
-        log_reynolds_scale=float(max(log_re.std(), 1e-6)))
+        log_reynolds_scale=float(log_re.std()))
 
 
 class ShardDataset(Dataset):
     """Samples of one split of a merged dataset (labelled or unlabelled)."""
 
     def __init__(self, root: Path, split: str, normalisation: Normalisation,
-                 flip: bool = False, weights: Weights = Weights(),
+                 flip: bool = False, weights: Weights | None = None,
                  reference_length: float = REFERENCE_LENGTH):
         self.config, self.cases, self.directory = read_split(root, split)
         self.normalisation = normalisation
         self.flip = flip
-        self.weights = weights
+        self.weights = weights or Weights()
         self.reference_length = reference_length
         grid = self.config["grid"]
         self.x = np.linspace(0.0, grid["length"], grid["nx"])
@@ -165,17 +175,31 @@ class ShardDataset(Dataset):
         return self._sdf, self._fields
 
     def close(self):
-        """Release the memory maps (needed before re-merging on Windows mounts)."""
+        """Release the memory maps (needed before re-merging on Windows mounts).
+
+        ``__getitem__`` keeps no views of the maps (it copies), so dropping
+        the references unmaps the files; they reopen on the next access.
+        """
         self._sdf = self._fields = None
 
+    def __getstate__(self):
+        # Workers started with spawn/forkserver receive a pickled copy:
+        # pickling an open memmap would copy the whole array, so drop it and
+        # let each worker open its own.
+        state = self.__dict__.copy()
+        state["_sdf"] = state["_fields"] = None
+        return state
+
     def case(self, index: int) -> tuple[dict, bool]:
+        """Case record of a sample index and whether it is the mirrored copy."""
+        if not 0 <= index < len(self):
+            raise IndexError(index)
         n = len(self.cases)
         return self.cases[index % n], index >= n
 
     def __getitem__(self, index: int) -> dict:
-        n = len(self.cases)
-        flipped = index >= n
-        k = index % n
+        _, flipped = self.case(index)
+        k = index % len(self.cases)
         sdf_all, fields_all = self._arrays()
         sdf = np.asarray(sdf_all[k], dtype=np.float32)
         fields = (np.asarray(fields_all[k], dtype=np.float32)
