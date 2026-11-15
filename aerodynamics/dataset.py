@@ -281,6 +281,10 @@ def merge(output: Path) -> dict:
         sdf.flush()
         if fields is not None:
             fields.flush()
+        # Unmap now: on Windows-backed mounts a directory that contains an
+        # open (memory-mapped) file cannot be renamed, and the swap below
+        # renames shards.tmp.
+        del sdf, fields
         _write_json(directory / "cases.json", selected)
     building.mkdir(exist_ok=True)
     # Swap with a copy of the old shards kept until the new ones are in place.
@@ -298,7 +302,11 @@ def merge(output: Path) -> dict:
 
 
 def open_split(output: Path, split: str) -> dict:
-    """Memory-mapped arrays and case records of one merged split."""
+    """Memory-mapped arrays and case records of one merged split.
+
+    On Windows-backed mounts, release the returned arrays before running
+    ``merge`` again: an open memory map blocks renaming ``shards/``.
+    """
     directory = Path(output) / "shards" / split
     data = {"sdf": np.load(directory / "sdf.npy", mmap_mode="r"),
             "cases": json.loads((directory / "cases.json").read_text())}

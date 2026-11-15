@@ -71,3 +71,7 @@ from aerodynamics.dataset import open_split
 train = open_split("data/v1", "train")   # memory-mapped, nothing loaded yet
 sdf, fields, cases = train["sdf"], train["fields"], train["cases"]
 ```
+
+The arrays are memory maps. On a Windows drive mounted into Docker, a
+directory with an open memory-mapped file cannot be renamed, so release them
+(`del train, sdf, fields`) before running `merge` again on the same dataset.

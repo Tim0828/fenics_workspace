@@ -84,3 +84,40 @@ def test_merge_removes_stale_shards(tiny):
     (stale / "sdf.npy").write_bytes(b"old")
     summary = dataset.merge(output)
     assert summary["validation"]["ok"] == 0 and not stale.exists()
+
+
+def test_merge_releases_memory_maps_before_renaming(tiny, monkeypatch):
+    # Regression: the last split's memmap was still open when shards.tmp was
+    # renamed to shards. Linux allows that; a Windows-backed mount (Docker
+    # Desktop bind mount) raises PermissionError. Spy on every memmap merge
+    # opens and require that none is alive at a directory rename.
+    import gc
+    import os
+    import weakref
+
+    output, _ = tiny
+    maps = []
+    open_memmap = np.lib.format.open_memmap
+
+    def spy(*args, **kwargs):
+        array = open_memmap(*args, **kwargs)
+        maps.append(weakref.ref(array))
+        return array
+
+    replace = os.replace
+    renamed = []
+
+    def checked_replace(source, target):
+        if os.path.isdir(source):
+            gc.collect()
+            assert all(ref() is None for ref in maps), "memmap open during rename"
+            renamed.append(source)
+        replace(source, target)
+
+    monkeypatch.setattr(np.lib.format, "open_memmap", spy)
+    monkeypatch.setattr(dataset.os, "replace", checked_replace)
+    dataset.merge(output)  # shards.tmp -> shards (and shards -> shards.old)
+    dataset.merge(output)
+    assert maps and len(renamed) >= 3
+    assert (output / "shards").is_dir()
+    assert not (output / "shards.tmp").exists() and not (output / "shards.old").exists()
