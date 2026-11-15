@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import gc
 import time
 
 import torch
@@ -61,10 +62,14 @@ def benchmark(model_config: UNetConfig, batch_size: int, device: torch.device,
         result.update(seconds_per_step=seconds, samples_per_second=batch_size / seconds)
         if device.type == "cuda":
             result["peak_memory_gb"] = torch.cuda.max_memory_allocated(device) / 2 ** 30
+            # Reserved memory includes the allocator's cache and fragmentation:
+            # this is what has to fit next to other GPU users.
+            result["peak_reserved_gb"] = torch.cuda.max_memory_reserved(device) / 2 ** 30
     except torch.OutOfMemoryError:
         result["out_of_memory"] = True
     finally:
-        del model, optimizer, inputs, target
+        del model, optimizer, inputs, target, reynolds, mask
+        gc.collect()
         if device.type == "cuda":
             torch.cuda.empty_cache()
     return result
@@ -95,7 +100,8 @@ def main(argv=None):
             if r.get("out_of_memory"):
                 print(f"batch {batch_size}, checkpoint levels {levels}: out of memory")
                 continue
-            memory = (f", peak {r['peak_memory_gb']:.2f} GB"
+            memory = (f", peak {r['peak_memory_gb']:.2f} GB allocated / "
+                      f"{r['peak_reserved_gb']:.2f} GB reserved"
                       if "peak_memory_gb" in r else "")
             print(f"batch {batch_size}, checkpoint levels {levels}: "
                   f"{r['seconds_per_step']:.3f} s/step, "

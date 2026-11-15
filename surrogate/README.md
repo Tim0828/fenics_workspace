@@ -45,7 +45,8 @@ Run from the repository root on the workstation, with the merged dataset in
    ```
 
    About 5 GB of the 8 GB are free on the workstation. Choose the fastest
-   combination (samples/s) whose peak memory stays below about 4.5 GB, and
+   combination (samples/s) whose peak *reserved* memory stays below about
+   4.5 GB, and
    set `batch_size` and `model.checkpoint_levels` in the config. If only
    batch 2 fits, use `accumulation_steps: 2` to keep an effective batch of 4.
 
@@ -68,7 +69,8 @@ Run from the repository root on the workstation, with the merged dataset in
        --config surrogate/configs/m4_baseline.yaml --resume
    ```
 
-   Resume with the same number of epochs: the cosine schedule depends on it.
+   The config must be unchanged: the learning-rate schedule depends on the
+   epochs, batch size and accumulation, and a mismatch is refused.
 
 4. **Evaluate** the best checkpoint on the test and out-of-distribution
    splits:
@@ -82,7 +84,9 @@ Run from the repository root on the workstation, with the merged dataset in
    < 10 %, drag error < 3 %.
 
 `runs/` is not tracked by git; copy `EVALUATION.md`, `loss.png` and
-`config.yaml` of a run you want to keep into the repository if needed.
+`config.yaml` of a run you want to keep into the repository if needed
+(`*.png` is ignored, so add the plot with `git add -f`). The mixed-precision
+path (autocast, gradient scaling) only runs on the GPU; the tests run on CPU.
 
 ## Tests
 

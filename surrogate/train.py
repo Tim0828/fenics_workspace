@@ -16,14 +16,21 @@ import argparse
 import dataclasses
 import json
 import math
+import os
 import time
+import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
 import torch
 import yaml
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, Sampler
+
+# GradScaler skips the first optimizer step(s) while it calibrates its scale;
+# the scheduler still steps, which PyTorch warns about. That shifts the
+# schedule by a step or two and is harmless.
+warnings.filterwarnings("ignore", message="Detected call of `lr_scheduler.step\\(\\)`")
 
 from surrogate.data import (Normalisation, ShardDataset, Weights,
                             compute_normalisation)
@@ -82,13 +89,32 @@ def resolve_device(name: str) -> torch.device:
     return torch.device(name)
 
 
+class EpochSampler(Sampler):
+    """Random order that depends only on ``seed`` and ``epoch``.
+
+    The DataLoader's own generator also seeds its workers, and persistent
+    workers change when that happens, so a resumed run would shuffle
+    differently. Set ``epoch`` before each epoch.
+    """
+
+    def __init__(self, size: int, seed: int):
+        self.size, self.seed, self.epoch = size, seed, 0
+
+    def __len__(self) -> int:
+        return self.size
+
+    def __iter__(self):
+        generator = torch.Generator().manual_seed(self.seed + self.epoch)
+        return iter(torch.randperm(self.size, generator=generator).tolist())
+
+
 def make_loader(dataset, config: TrainConfig, device: torch.device,
                 shuffle: bool, seed: int) -> DataLoader:
     workers = config.num_workers
-    generator = torch.Generator().manual_seed(seed)
     return DataLoader(
-        dataset, batch_size=config.batch_size, shuffle=shuffle, drop_last=shuffle,
-        num_workers=workers, generator=generator,
+        dataset, batch_size=config.batch_size, drop_last=shuffle,
+        sampler=EpochSampler(len(dataset), seed) if shuffle else None,
+        num_workers=workers,
         pin_memory=device.type == "cuda",
         persistent_workers=workers > 0,
         # The parent is multi-threaded (PyTorch); fork could deadlock.
@@ -134,10 +160,12 @@ def run_epoch(model, loader, config: TrainConfig, device, optimizer=None,
             if not torch.isfinite(loss):
                 raise FloatingPointError(f"Non-finite loss {loss.item()}")
             if training:
-                scaler.scale(loss / accumulate).backward()
-                # Step every `accumulate` batches, and on a partial group at
-                # the end of the epoch so no gradients are dropped.
-                if (batches + 1) % accumulate == 0 or batches + 1 == len(loader):
+                # Average over the batches of the group; the last group of an
+                # epoch may be smaller, and it still steps.
+                group_start = batches - batches % accumulate
+                group_size = min(accumulate, len(loader) - group_start)
+                scaler.scale(loss / group_size).backward()
+                if batches + 1 == group_start + group_size:
                     scaler.unscale_(optimizer)
                     torch.nn.utils.clip_grad_norm_(model.parameters(),
                                                    config.gradient_clip)
@@ -152,14 +180,15 @@ def run_epoch(model, loader, config: TrainConfig, device, optimizer=None,
     return {k: v / max(batches, 1) for k, v in totals.items()}
 
 
-def save_checkpoint(path: Path, model, optimizer, scheduler, scaler, epoch: int,
-                    best: float):
+def save_atomic(data: dict, path: Path):
+    """torch.save to a temporary file, then rename: never a truncated file."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
-    torch.save({"model": model.state_dict(), "optimizer": optimizer.state_dict(),
-                "scheduler": scheduler.state_dict(), "scaler": scaler.state_dict(),
-                "epoch": epoch, "best": best}, tmp)
-    tmp.replace(path)
+    with open(tmp, "wb") as handle:
+        torch.save(data, handle)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(tmp, path)
 
 
 def plot_log(run: Path):
@@ -189,6 +218,8 @@ def train(config: TrainConfig, resume: bool = False, log=print) -> Path:
     np.random.seed(config.seed)
     device = resolve_device(config.device)
 
+    if resume and not (checkpoints / "last.pt").exists():
+        raise FileNotFoundError(f"Nothing to resume: {checkpoints / 'last.pt'} is missing")
     if resume and (run / "normalisation.json").exists():
         normalisation = Normalisation(**json.loads((run / "normalisation.json").read_text()))
     else:
@@ -212,20 +243,31 @@ def train(config: TrainConfig, resume: bool = False, log=print) -> Path:
     scaler = torch.amp.GradScaler(device.type,
                                   enabled=config.amp and device.type == "cuda")
     start, best = 0, math.inf
-    if resume and (checkpoints / "last.pt").exists():
+    if resume:
         state = torch.load(checkpoints / "last.pt", map_location=device)
+        if state["total_steps"] != total_steps:
+            raise ValueError(
+                f"The checkpoint was made for {state['total_steps']} optimizer steps, "
+                f"this config gives {total_steps}: the learning-rate schedule depends "
+                "on epochs, batch size and accumulation, so resume with the same ones")
         model.load_state_dict(state["model"])
         optimizer.load_state_dict(state["optimizer"])
         scheduler.load_state_dict(state["scheduler"])
-        scaler.load_state_dict(state["scaler"])
+        if state["scaler"]:  # empty for runs without gradient scaling (CPU)
+            scaler.load_state_dict(state["scaler"])
         start, best = state["epoch"] + 1, state["best"]
+        # Drop log rows of epochs that will be redone (crash after logging).
+        if (run / "log.jsonl").exists():
+            rows = [line for line in (run / "log.jsonl").read_text().splitlines()
+                    if json.loads(line)["epoch"] < start]
+            (run / "log.jsonl").write_text("".join(row + "\n" for row in rows))
     log(f"{parameter_count(model):,} parameters on {device}; "
         f"{len(train_set)} training samples, epochs {start}..{config.epochs - 1}")
 
     for epoch in range(start, config.epochs):
         # Shuffle order depends only on the epoch, so a resumed run matches an
         # uninterrupted one.
-        train_loader.generator.manual_seed(config.seed + epoch)
+        train_loader.sampler.epoch = epoch
         started = time.perf_counter()
         train_stats = run_epoch(model, train_loader, config, device, optimizer,
                                 scheduler, scaler)
@@ -235,16 +277,18 @@ def train(config: TrainConfig, resume: bool = False, log=print) -> Path:
                "seconds": time.perf_counter() - started}
         if device.type == "cuda":
             row["max_memory_gb"] = torch.cuda.max_memory_allocated() / 2 ** 30
-        with open(run / "log.jsonl", "a") as handle:
-            handle.write(json.dumps(row) + "\n")
         improved = validation_stats["loss"] < best
         if improved:
             best = validation_stats["loss"]
-        save_checkpoint(checkpoints / "last.pt", model, optimizer, scheduler, scaler,
-                        epoch, best)
-        if improved:
-            torch.save({"model": model.state_dict(), "epoch": epoch, "best": best},
-                       checkpoints / "best.pt")
+            # best before last: last.pt records `best` as already saved.
+            save_atomic({"model": model.state_dict(), "epoch": epoch, "best": best},
+                        checkpoints / "best.pt")
+        save_atomic({"model": model.state_dict(), "optimizer": optimizer.state_dict(),
+                     "scheduler": scheduler.state_dict(), "scaler": scaler.state_dict(),
+                     "epoch": epoch, "best": best, "total_steps": total_steps},
+                    checkpoints / "last.pt")
+        with open(run / "log.jsonl", "a") as handle:
+            handle.write(json.dumps(row) + "\n")
         plot_log(run)
         log(f"epoch {epoch}: train {train_stats['loss']:.4g}, "
             f"validation {validation_stats['loss']:.4g}"
@@ -268,6 +312,8 @@ def main(argv=None):
     parser.add_argument("--run", help="override the run directory")
     parser.add_argument("--epochs", type=int, help="override the number of epochs")
     args = parser.parse_args(argv)
+    if args.resume and args.epochs:
+        parser.error("--epochs cannot be changed when resuming (the schedule depends on it)")
     overrides = {k: v for k, v in (("run", args.run), ("epochs", args.epochs)) if v}
     train(load_config(args.config, overrides), resume=args.resume,
           log=lambda message: print(message, flush=True))
