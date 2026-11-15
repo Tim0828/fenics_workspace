@@ -74,4 +74,5 @@ sdf, fields, cases = train["sdf"], train["fields"], train["cases"]
 
 The arrays are memory maps. On a Windows drive mounted into Docker, a
 directory with an open memory-mapped file cannot be renamed, so release them
-(`del train, sdf, fields`) before running `merge` again on the same dataset.
+and any slices taken from them (`del train, sdf, fields`) before running
+`merge` again on the same dataset.

@@ -91,7 +91,6 @@ def test_merge_releases_memory_maps_before_renaming(tiny, monkeypatch):
     # renamed to shards. Linux allows that; a Windows-backed mount (Docker
     # Desktop bind mount) raises PermissionError. Spy on every memmap merge
     # opens and require that none is alive at a directory rename.
-    import gc
     import os
     import weakref
 
@@ -108,16 +107,42 @@ def test_merge_releases_memory_maps_before_renaming(tiny, monkeypatch):
     renamed = []
 
     def checked_replace(source, target):
+        # Pure reference counting, like the real merge: no gc.collect().
         if os.path.isdir(source):
-            gc.collect()
             assert all(ref() is None for ref in maps), "memmap open during rename"
             renamed.append(source)
         replace(source, target)
 
     monkeypatch.setattr(np.lib.format, "open_memmap", spy)
     monkeypatch.setattr(dataset.os, "replace", checked_replace)
-    dataset.merge(output)  # shards.tmp -> shards (and shards -> shards.old)
-    dataset.merge(output)
-    assert maps and len(renamed) >= 3
+    had_shards = (output / "shards").exists()
+    dataset.merge(output)  # (shards -> shards.old,) shards.tmp -> shards
+    dataset.merge(output)  # shards -> shards.old, shards.tmp -> shards
+    assert maps and len(renamed) == (4 if had_shards else 3)
     assert (output / "shards").is_dir()
     assert not (output / "shards.tmp").exists() and not (output / "shards.old").exists()
+
+
+def test_merge_releases_memory_maps_when_interrupted(tiny, monkeypatch):
+    # An error while filling a split must not leave its memory maps alive
+    # (in a notebook the traceback would keep shards.tmp mapped).
+    import weakref
+
+    output, _ = tiny
+    maps = []
+    open_memmap = np.lib.format.open_memmap
+
+    def spy(*args, **kwargs):
+        array = open_memmap(*args, **kwargs)
+        maps.append(weakref.ref(array))
+        return array
+
+    def broken_load(*args, **kwargs):
+        raise OSError("unreadable case file")
+
+    monkeypatch.setattr(np.lib.format, "open_memmap", spy)
+    monkeypatch.setattr(dataset.np, "load", broken_load)
+    with pytest.raises(OSError) as error:
+        dataset.merge(output)
+    assert maps and all(ref() is None for ref in maps)
+    del error
