@@ -1,0 +1,53 @@
+import pytest
+import torch
+
+from surrogate.model import UNet, UNetConfig, parameter_count
+
+SMALL = UNetConfig(base_channels=8, channel_multipliers=(1, 2, 4), blocks_per_level=1,
+                   condition_dim=16)
+
+
+@pytest.mark.parametrize("shape", [(16, 64), (13, 50)])  # divisible and not
+def test_output_shape_and_hard_no_slip(shape):
+    torch.manual_seed(0)
+    model = UNet(SMALL)
+    inputs = torch.randn(2, 4, *shape)
+    mask = torch.ones(2, *shape)
+    mask[:, 5:9, 10:20] = 0.0
+    out = model(inputs, torch.randn(2, 1), mask)
+    assert out.shape == (2, 3, *shape)
+    assert torch.all(out[:, :2, 5:9, 10:20] == 0)
+    assert out[:, 2, 5:9, 10:20].abs().sum() > 0  # pressure is not masked
+
+
+def test_reynolds_conditioning_changes_the_output():
+    torch.manual_seed(0)
+    model = UNet(SMALL)
+    # FiLM starts at the identity; perturb it so the condition matters.
+    for module in model.modules():
+        if hasattr(module, "film"):
+            torch.nn.init.normal_(module.film.weight, std=0.1)
+    inputs, mask = torch.randn(1, 4, 16, 64), torch.ones(1, 16, 64)
+    a = model(inputs, torch.tensor([[0.0]]), mask)
+    b = model(inputs, torch.tensor([[1.0]]), mask)
+    assert not torch.allclose(a, b)
+
+
+def test_production_configuration():
+    model = UNet(UNetConfig())
+    assert model.config.levels == 5
+    # 1024 x 192 is divisible by 2^4: no padding needed at production size.
+    assert 1024 % 16 == 0 and 192 % 16 == 0
+    assert 1e6 < parameter_count(model) < 3e7
+
+
+def test_gradients_flow_to_all_parameters():
+    torch.manual_seed(0)
+    model = UNet(SMALL)
+    for module in model.modules():
+        if hasattr(module, "film"):
+            torch.nn.init.normal_(module.film.weight, std=0.1)
+    out = model(torch.randn(2, 4, 16, 64), torch.randn(2, 1), torch.ones(2, 16, 64))
+    out.square().mean().backward()
+    missing = [n for n, p in model.named_parameters() if p.grad is None or not p.grad.abs().sum()]
+    assert missing == []
