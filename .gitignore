@@ -9,6 +9,7 @@ venv/
 
 # Project specific
 /data/
+/runs/
 *.png
 *.bp
 *.npz

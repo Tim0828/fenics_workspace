@@ -1,0 +1,332 @@
+"""Train the U-Net surrogate (plan §5, M4: data loss only).
+
+    python -m surrogate.train --config surrogate/configs/m4_baseline.yaml
+    python -m surrogate.train --config ... --resume      # continue a run
+
+A run directory holds ``config.yaml`` (the settings used), ``normalisation.json``
+(target statistics of the train split), ``log.jsonl`` (one line per epoch),
+``loss.png`` and ``checkpoints/{last,best}.pt``. ``best`` is chosen by the
+validation loss. Mixed precision (fp16 autocast + gradient scaling) is used
+on CUDA only.
+"""
+
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import json
+import math
+import os
+import time
+import warnings
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+import torch
+import yaml
+from torch.utils.data import DataLoader, Sampler
+
+
+from surrogate.data import (Normalisation, ShardDataset, Weights,
+                            compute_normalisation)
+from surrogate.losses import data_loss
+from surrogate.model import UNet, UNetConfig, parameter_count
+
+# GradScaler skips the first optimizer step(s) while it calibrates its scale;
+# the scheduler still steps, which PyTorch warns about. That shifts the
+# schedule by a step or two and is harmless.
+warnings.filterwarnings("ignore", message="Detected call of `lr_scheduler.step\\(\\)`")
+
+
+@dataclass
+class TrainConfig:
+    data: str = "data/v1"
+    run: str = "runs/m4_baseline"
+    train_split: str = "train"
+    validation_split: str = "validation"
+    epochs: int = 100
+    batch_size: int = 4
+    accumulation_steps: int = 1      # optimizer step every N batches
+    learning_rate: float = 1e-3
+    min_learning_rate: float = 1e-5
+    weight_decay: float = 1e-4
+    warmup_steps: int = 500
+    gradient_clip: float = 1.0
+    amp: bool = True                 # only takes effect on CUDA
+    num_workers: int = 4
+    flip: bool = True
+    loss_epsilon: float = 1e-3
+    channel_weights: tuple[float, float, float] = (1.0, 1.0, 1.0)
+    weights: Weights = field(default_factory=Weights)
+    model: UNetConfig = field(default_factory=UNetConfig)
+    seed: int = 0
+    device: str = "auto"
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "TrainConfig":
+        data = dict(data)
+        if "weights" in data:
+            data["weights"] = Weights(**data["weights"])
+        if "model" in data:
+            model = dict(data["model"])
+            if "channel_multipliers" in model:
+                model["channel_multipliers"] = tuple(model["channel_multipliers"])
+            data["model"] = UNetConfig(**model)
+        if "channel_weights" in data:
+            data["channel_weights"] = tuple(data["channel_weights"])
+        return cls(**data)
+
+    def as_dict(self) -> dict:
+        data = dataclasses.asdict(self)
+        data["model"] = self.model.as_dict()
+        data["channel_weights"] = list(self.channel_weights)
+        return data
+
+
+def resolve_device(name: str) -> torch.device:
+    if name == "auto":
+        return torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    return torch.device(name)
+
+
+class EpochSampler(Sampler):
+    """Random order that depends only on ``seed`` and ``epoch``.
+
+    The DataLoader's own generator also seeds its workers, and persistent
+    workers change when that happens, so a resumed run would shuffle
+    differently. Set ``epoch`` before each epoch.
+    """
+
+    def __init__(self, size: int, seed: int):
+        self.size, self.seed, self.epoch = size, seed, 0
+
+    def __len__(self) -> int:
+        return self.size
+
+    def __iter__(self):
+        generator = torch.Generator().manual_seed(self.seed + self.epoch)
+        return iter(torch.randperm(self.size, generator=generator).tolist())
+
+
+def make_loader(dataset, config: TrainConfig, device: torch.device,
+                shuffle: bool, seed: int) -> DataLoader:
+    workers = config.num_workers
+    return DataLoader(
+        dataset, batch_size=config.batch_size, drop_last=shuffle,
+        sampler=EpochSampler(len(dataset), seed) if shuffle else None,
+        num_workers=workers,
+        pin_memory=device.type == "cuda",
+        persistent_workers=workers > 0,
+        # The parent is multi-threaded (PyTorch); fork could deadlock.
+        multiprocessing_context="forkserver" if workers > 0 else None)
+
+
+def make_scheduler(optimizer, config: TrainConfig, total_steps: int):
+    """Linear warmup followed by cosine decay, stepped per batch."""
+    warmup = max(1, min(config.warmup_steps, total_steps - 1))
+    return torch.optim.lr_scheduler.SequentialLR(optimizer, [
+        torch.optim.lr_scheduler.LinearLR(optimizer, start_factor=1e-2,
+                                          total_iters=warmup),
+        torch.optim.lr_scheduler.CosineAnnealingLR(
+            optimizer, T_max=max(1, total_steps - warmup),
+            eta_min=config.min_learning_rate),
+    ], milestones=[warmup])
+
+
+def to_device(batch: dict, device: torch.device) -> dict:
+    return {k: v.to(device, non_blocking=True) if torch.is_tensor(v) else v
+            for k, v in batch.items()}
+
+
+def run_epoch(model, loader, config: TrainConfig, device, optimizer=None,
+              scheduler=None, scaler=None) -> dict:
+    """One pass over ``loader``; trains if ``optimizer`` is given."""
+    training = optimizer is not None
+    model.train(training)
+    use_amp = config.amp and device.type == "cuda"
+    totals = {"loss": 0.0, "u": 0.0, "v": 0.0, "p": 0.0}
+    batches = 0
+    accumulate = config.accumulation_steps
+    if training:
+        optimizer.zero_grad(set_to_none=True)
+    with torch.set_grad_enabled(training):
+        for batch in loader:
+            batch = to_device(batch, device)
+            with torch.autocast(device_type=device.type, dtype=torch.float16,
+                                enabled=use_amp):
+                prediction = model(batch["inputs"], batch["reynolds"], batch["mask"])
+            loss, parts = data_loss(prediction, batch["target"], batch["weight"],
+                                    config.loss_epsilon, config.channel_weights)
+            if not torch.isfinite(loss):
+                raise FloatingPointError(f"Non-finite loss {loss.item()}")
+            if training:
+                # Average over the batches of the group; the last group of an
+                # epoch may be smaller, and it still steps.
+                group_start = batches - batches % accumulate
+                group_size = min(accumulate, len(loader) - group_start)
+                scaler.scale(loss / group_size).backward()
+                if batches + 1 == group_start + group_size:
+                    scaler.unscale_(optimizer)
+                    torch.nn.utils.clip_grad_norm_(model.parameters(),
+                                                   config.gradient_clip)
+                    scaler.step(optimizer)
+                    scaler.update()
+                    scheduler.step()
+                    optimizer.zero_grad(set_to_none=True)
+            totals["loss"] += loss.item()
+            for name, value in parts.items():
+                totals[name] += value.item()
+            batches += 1
+    return {k: v / max(batches, 1) for k, v in totals.items()}
+
+
+def save_atomic(data: dict, path: Path):
+    """torch.save to a temporary file, then rename: never a truncated file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    with open(tmp, "wb") as handle:
+        torch.save(data, handle)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(tmp, path)
+
+
+def plot_log(run: Path):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    rows = [json.loads(line) for line in (run / "log.jsonl").read_text().splitlines()]
+    epochs = [r["epoch"] for r in rows]
+    fig, ax = plt.subplots(figsize=(6, 4))
+    ax.semilogy(epochs, [r["train"]["loss"] for r in rows], label="train")
+    ax.semilogy(epochs, [r["validation"]["loss"] for r in rows], label="validation")
+    ax.set_xlabel("epoch")
+    ax.set_ylabel("data loss")
+    ax.legend()
+    fig.tight_layout()
+    fig.savefig(run / "loss.png", dpi=100)
+    plt.close(fig)
+
+
+def train(config: TrainConfig, resume: bool = False, log=print) -> Path:
+    run = Path(config.run)
+    checkpoints = run / "checkpoints"
+    if run.exists() and (checkpoints / "last.pt").exists() and not resume:
+        raise FileExistsError(f"{run} has a checkpoint; use --resume or a new run")
+    run.mkdir(parents=True, exist_ok=True)
+    torch.manual_seed(config.seed)
+    np.random.seed(config.seed)
+    device = resolve_device(config.device)
+
+    if resume and not (checkpoints / "last.pt").exists():
+        raise FileNotFoundError(f"Nothing to resume: {checkpoints / 'last.pt'} is missing")
+    if resume and (run / "normalisation.json").exists():
+        normalisation = Normalisation(**json.loads((run / "normalisation.json").read_text()))
+    else:
+        normalisation = compute_normalisation(Path(config.data), config.train_split)
+        (run / "normalisation.json").write_text(json.dumps(normalisation.as_dict(), indent=2))
+    (run / "config.yaml").write_text(yaml.safe_dump(config.as_dict(), sort_keys=False))
+
+    train_set = ShardDataset(config.data, config.train_split, normalisation,
+                             flip=config.flip, weights=config.weights)
+    validation_set = ShardDataset(config.data, config.validation_split, normalisation,
+                                  weights=config.weights)
+    train_loader = make_loader(train_set, config, device, True, config.seed)
+    validation_loader = make_loader(validation_set, config, device, False, config.seed)
+
+    model = UNet(config.model).to(device)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=config.learning_rate,
+                                  weight_decay=config.weight_decay)
+    steps_per_epoch = math.ceil(len(train_loader) / config.accumulation_steps)
+    total_steps = config.epochs * steps_per_epoch
+    scheduler = make_scheduler(optimizer, config, total_steps)
+    scaler = torch.amp.GradScaler(device.type,
+                                  enabled=config.amp and device.type == "cuda")
+    start, best = 0, math.inf
+    if resume:
+        state = torch.load(checkpoints / "last.pt", map_location=device)
+        if state.get("total_steps") != total_steps:
+            raise ValueError(
+                f"The checkpoint was made for {state['total_steps']} optimizer steps, "
+                f"this config gives {total_steps}: the learning-rate schedule depends "
+                "on epochs, batch size and accumulation, so resume with the same ones")
+        model.load_state_dict(state["model"])
+        optimizer.load_state_dict(state["optimizer"])
+        scheduler.load_state_dict(state["scheduler"])
+        if state["scaler"]:  # empty for runs without gradient scaling (CPU)
+            scaler.load_state_dict(state["scaler"])
+        start, best = state["epoch"] + 1, state["best"]
+        # Keep only log rows of finished epochs; skip a line cut off by a crash.
+        log_path = run / "log.jsonl"
+        if log_path.exists():
+            rows = []
+            for line in log_path.read_text().splitlines():
+                try:
+                    if json.loads(line)["epoch"] < start:
+                        rows.append(line)
+                except (json.JSONDecodeError, KeyError):
+                    continue
+            tmp = log_path.with_suffix(".tmp")
+            tmp.write_text("".join(row + "\n" for row in rows))
+            os.replace(tmp, log_path)
+    log(f"{parameter_count(model):,} parameters on {device}; "
+        f"{len(train_set)} training samples, epochs {start}..{config.epochs - 1}")
+
+    for epoch in range(start, config.epochs):
+        # Shuffle order depends only on the epoch, so a resumed run matches an
+        # uninterrupted one.
+        train_loader.sampler.epoch = epoch
+        started = time.perf_counter()
+        train_stats = run_epoch(model, train_loader, config, device, optimizer,
+                                scheduler, scaler)
+        validation_stats = run_epoch(model, validation_loader, config, device)
+        row = {"epoch": epoch, "train": train_stats, "validation": validation_stats,
+               "learning_rate": scheduler.get_last_lr()[0],
+               "seconds": time.perf_counter() - started}
+        if device.type == "cuda":
+            row["max_memory_gb"] = torch.cuda.max_memory_allocated() / 2 ** 30
+        improved = validation_stats["loss"] < best
+        if improved:
+            best = validation_stats["loss"]
+            # best before last: last.pt records `best` as already saved.
+            save_atomic({"model": model.state_dict(), "epoch": epoch, "best": best},
+                        checkpoints / "best.pt")
+        save_atomic({"model": model.state_dict(), "optimizer": optimizer.state_dict(),
+                     "scheduler": scheduler.state_dict(), "scaler": scaler.state_dict(),
+                     "epoch": epoch, "best": best, "total_steps": total_steps},
+                    checkpoints / "last.pt")
+        with open(run / "log.jsonl", "a") as handle:
+            handle.write(json.dumps(row) + "\n")
+        plot_log(run)
+        log(f"epoch {epoch}: train {train_stats['loss']:.4g}, "
+            f"validation {validation_stats['loss']:.4g}"
+            f"{' (best)' if improved else ''}, {row['seconds']:.0f} s")
+    train_set.close()
+    validation_set.close()
+    return run
+
+
+def load_config(path: Path, overrides: dict | None = None) -> TrainConfig:
+    data = yaml.safe_load(Path(path).read_text()) or {}
+    data.update(overrides or {})
+    return TrainConfig.from_dict(data)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--run", help="override the run directory")
+    parser.add_argument("--epochs", type=int, help="override the number of epochs")
+    args = parser.parse_args(argv)
+    if args.resume and args.epochs:
+        parser.error("--epochs cannot be changed when resuming (the schedule depends on it)")
+    overrides = {k: v for k, v in (("run", args.run), ("epochs", args.epochs)) if v}
+    train(load_config(args.config, overrides), resume=args.resume,
+          log=lambda message: print(message, flush=True))
+
+
+if __name__ == "__main__":
+    main()

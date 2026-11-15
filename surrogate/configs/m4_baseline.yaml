@@ -1,0 +1,37 @@
+# M4 baseline: U-Net, data loss only (dev_plan.md §5).
+# batch_size, accumulation_steps and model.checkpoint_levels are to be set
+# from `python -m surrogate.benchmark` on the training GPU (see README).
+data: data/v1
+run: runs/m4_baseline
+train_split: train
+validation_split: validation
+epochs: 100
+batch_size: 4
+accumulation_steps: 1
+learning_rate: 1.0e-3
+min_learning_rate: 1.0e-5
+weight_decay: 1.0e-4
+warmup_steps: 500
+gradient_clip: 1.0
+amp: true
+num_workers: 4
+flip: true
+loss_epsilon: 1.0e-3
+channel_weights: [1.0, 1.0, 1.0]
+weights:
+  near_body: 4.0
+  near_distance: 0.05
+  wake: 2.0
+  wake_length: 0.5
+  wake_margin: 0.05
+model:
+  in_channels: 4
+  out_channels: 3
+  base_channels: 32
+  channel_multipliers: [1, 2, 4, 8, 8]
+  blocks_per_level: 2
+  condition_features: 1
+  condition_dim: 64
+  checkpoint_levels: 2
+seed: 0
+device: auto
