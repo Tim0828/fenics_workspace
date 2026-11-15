@@ -290,6 +290,14 @@ Notes:
   is where they add information beyond the data term. This is a separate
   training stage, see below.
 
+**M4 status (2026-11-15): code done, training pending.** Package
+`surrogate/` (data loading with flip augmentation, Re-conditioned U-Net
+with hard no-slip and optional activation checkpointing, per-sample
+weighted Charbonnier loss, metrics incl. a gauge-free pressure error,
+training with exact resume, evaluation against the M4 criteria, GPU
+benchmark). The exit criterion is checked after training on the
+workstation; see `surrogate/README.md`.
+
 **Training stages.**
 
 1. **Supervised:** labelled shapes only, data + BC loss, until the
