@@ -27,15 +27,16 @@ import torch
 import yaml
 from torch.utils.data import DataLoader, Sampler
 
-# GradScaler skips the first optimizer step(s) while it calibrates its scale;
-# the scheduler still steps, which PyTorch warns about. That shifts the
-# schedule by a step or two and is harmless.
-warnings.filterwarnings("ignore", message="Detected call of `lr_scheduler.step\\(\\)`")
 
 from surrogate.data import (Normalisation, ShardDataset, Weights,
                             compute_normalisation)
 from surrogate.losses import data_loss
 from surrogate.model import UNet, UNetConfig, parameter_count
+
+# GradScaler skips the first optimizer step(s) while it calibrates its scale;
+# the scheduler still steps, which PyTorch warns about. That shifts the
+# schedule by a step or two and is harmless.
+warnings.filterwarnings("ignore", message="Detected call of `lr_scheduler.step\\(\\)`")
 
 
 @dataclass
@@ -245,7 +246,7 @@ def train(config: TrainConfig, resume: bool = False, log=print) -> Path:
     start, best = 0, math.inf
     if resume:
         state = torch.load(checkpoints / "last.pt", map_location=device)
-        if state["total_steps"] != total_steps:
+        if state.get("total_steps") != total_steps:
             raise ValueError(
                 f"The checkpoint was made for {state['total_steps']} optimizer steps, "
                 f"this config gives {total_steps}: the learning-rate schedule depends "
@@ -256,11 +257,19 @@ def train(config: TrainConfig, resume: bool = False, log=print) -> Path:
         if state["scaler"]:  # empty for runs without gradient scaling (CPU)
             scaler.load_state_dict(state["scaler"])
         start, best = state["epoch"] + 1, state["best"]
-        # Drop log rows of epochs that will be redone (crash after logging).
-        if (run / "log.jsonl").exists():
-            rows = [line for line in (run / "log.jsonl").read_text().splitlines()
-                    if json.loads(line)["epoch"] < start]
-            (run / "log.jsonl").write_text("".join(row + "\n" for row in rows))
+        # Keep only log rows of finished epochs; skip a line cut off by a crash.
+        log_path = run / "log.jsonl"
+        if log_path.exists():
+            rows = []
+            for line in log_path.read_text().splitlines():
+                try:
+                    if json.loads(line)["epoch"] < start:
+                        rows.append(line)
+                except (json.JSONDecodeError, KeyError):
+                    continue
+            tmp = log_path.with_suffix(".tmp")
+            tmp.write_text("".join(row + "\n" for row in rows))
+            os.replace(tmp, log_path)
     log(f"{parameter_count(model):,} parameters on {device}; "
         f"{len(train_set)} training samples, epochs {start}..{config.epochs - 1}")
 

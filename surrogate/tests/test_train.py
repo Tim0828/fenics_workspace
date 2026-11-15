@@ -60,9 +60,11 @@ class Stop(Exception):
     pass
 
 
-def test_resume_matches_an_uninterrupted_run(shards, tmp_path):
+@pytest.mark.parametrize("workers", [0, 2])
+def test_resume_matches_an_uninterrupted_run(shards, tmp_path, workers):
     torch.set_num_threads(1)
-    full = train(tiny_config(shards, tmp_path / "full", epochs=3), log=lambda m: None)
+    full = train(tiny_config(shards, tmp_path / "full", epochs=3, num_workers=workers),
+                 log=lambda m: None)
 
     def stop_after_first_epoch(message):
         if message.startswith("epoch 0"):
@@ -70,8 +72,12 @@ def test_resume_matches_an_uninterrupted_run(shards, tmp_path):
 
     part = tmp_path / "part"
     with pytest.raises(Stop):
-        train(tiny_config(shards, part, epochs=3), log=stop_after_first_epoch)
-    train(tiny_config(shards, part, epochs=3), resume=True, log=lambda m: None)
+        train(tiny_config(shards, part, epochs=3, num_workers=workers),
+              log=stop_after_first_epoch)
+    with open(part / "log.jsonl", "a") as handle:
+        handle.write('{"epoch": 1, "tra')  # a line cut off by a crash
+    train(tiny_config(shards, part, epochs=3, num_workers=workers), resume=True,
+          log=lambda m: None)
     a = torch.load(full / "checkpoints/last.pt")
     b = torch.load(part / "checkpoints/last.pt")
     assert all(torch.equal(a["model"][k], b["model"][k]) for k in a["model"])
