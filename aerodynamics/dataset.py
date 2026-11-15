@@ -265,22 +265,29 @@ def merge(output: Path) -> dict:
             continue
         directory = building / split
         directory.mkdir(parents=True, exist_ok=True)
-        sdf = np.lib.format.open_memmap(
-            directory / "sdf.npy", mode="w+", dtype=config["sdf_dtype"],
-            shape=(len(selected), *grid.shape))
-        fields = None
-        if split != "unlabelled":
-            fields = np.lib.format.open_memmap(
-                directory / "fields.npy", mode="w+", dtype=config["field_dtype"],
-                shape=(len(selected), 3, *grid.shape))
-        for k, record in enumerate(selected):
-            with np.load(output / "cases" / f"{record['id']}.npz") as data:
-                sdf[k] = data["sdf"]
-                if fields is not None:
-                    fields[k] = data["fields"]
-        sdf.flush()
-        if fields is not None:
-            fields.flush()
+        # The memory maps are released in ``finally``, also when an error
+        # interrupts the loop: on Windows-backed mounts a directory that holds
+        # an open mapping cannot be renamed or removed, which would break the
+        # swap below and the clean-up of shards.tmp by a later merge.
+        sdf = fields = None
+        try:
+            sdf = np.lib.format.open_memmap(
+                directory / "sdf.npy", mode="w+", dtype=config["sdf_dtype"],
+                shape=(len(selected), *grid.shape))
+            if split != "unlabelled":
+                fields = np.lib.format.open_memmap(
+                    directory / "fields.npy", mode="w+", dtype=config["field_dtype"],
+                    shape=(len(selected), 3, *grid.shape))
+            for k, record in enumerate(selected):
+                with np.load(output / "cases" / f"{record['id']}.npz") as data:
+                    sdf[k] = data["sdf"]
+                    if fields is not None:
+                        fields[k] = data["fields"]
+            sdf.flush()
+            if fields is not None:
+                fields.flush()
+        finally:
+            del sdf, fields
         _write_json(directory / "cases.json", selected)
     building.mkdir(exist_ok=True)
     # Swap with a copy of the old shards kept until the new ones are in place.
@@ -298,7 +305,12 @@ def merge(output: Path) -> dict:
 
 
 def open_split(output: Path, split: str) -> dict:
-    """Memory-mapped arrays and case records of one merged split."""
+    """Memory-mapped arrays and case records of one merged split.
+
+    On Windows-backed mounts, release the returned arrays and any slices of
+    them before running ``merge`` again: an open memory map blocks renaming
+    ``shards/``.
+    """
     directory = Path(output) / "shards" / split
     data = {"sdf": np.load(directory / "sdf.npy", mmap_mode="r"),
             "cases": json.loads((directory / "cases.json").read_text())}

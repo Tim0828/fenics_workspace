@@ -84,3 +84,73 @@ def test_merge_removes_stale_shards(tiny):
     (stale / "sdf.npy").write_bytes(b"old")
     summary = dataset.merge(output)
     assert summary["validation"]["ok"] == 0 and not stale.exists()
+
+
+def test_merge_releases_memory_maps_before_renaming(tiny, monkeypatch):
+    # Regression: the last split's memmap was still open when shards.tmp was
+    # renamed to shards. Linux allows that; a Windows-backed mount (Docker
+    # Desktop bind mount) raises PermissionError. Spy on every memmap merge
+    # opens and require that none is alive at a directory rename.
+    import os
+    import weakref
+
+    output, _ = tiny
+    maps = []
+    open_memmap = np.lib.format.open_memmap
+
+    def spy(*args, **kwargs):
+        array = open_memmap(*args, **kwargs)
+        maps.append(weakref.ref(array))
+        return array
+
+    replace = os.replace
+    renamed = []
+
+    def checked_replace(source, target):
+        # Pure reference counting, like the real merge: no gc.collect().
+        if os.path.isdir(source):
+            assert all(ref() is None for ref in maps), "memmap open during rename"
+            renamed.append(source)
+        replace(source, target)
+
+    monkeypatch.setattr(np.lib.format, "open_memmap", spy)
+    monkeypatch.setattr(os, "replace", checked_replace)
+    had_shards = (output / "shards").exists()
+    dataset.merge(output)  # (shards -> shards.old,) shards.tmp -> shards
+    dataset.merge(output)  # shards -> shards.old, shards.tmp -> shards
+    assert maps and len(renamed) == (4 if had_shards else 3)
+    assert (output / "shards").is_dir()
+    assert not (output / "shards.tmp").exists() and not (output / "shards.old").exists()
+
+
+def test_merge_releases_memory_maps_when_interrupted(tiny, monkeypatch):
+    # An error while filling a split must not leave its memory maps alive
+    # (in a notebook the traceback would keep shards.tmp mapped).
+    import weakref
+
+    output, _ = tiny
+    maps = []
+    open_memmap = np.lib.format.open_memmap
+
+    def spy(*args, **kwargs):
+        array = open_memmap(*args, **kwargs)
+        maps.append(weakref.ref(array))
+        return array
+
+    def broken_load(*args, **kwargs):
+        raise OSError("unreadable case file")
+
+    dataset.merge(output)
+    before = sorted(p.name for p in (output / "shards").rglob("*"))
+    monkeypatch.setattr(np.lib.format, "open_memmap", spy)
+    monkeypatch.setattr(np, "load", broken_load)
+    with pytest.raises(OSError):
+        dataset.merge(output)
+    assert maps and all(ref() is None for ref in maps)
+    # The failed merge left shards.tmp behind but the previous shards intact;
+    # the next merge cleans up and succeeds.
+    assert (output / "shards.tmp").exists()
+    assert sorted(p.name for p in (output / "shards").rglob("*")) == before
+    monkeypatch.undo()
+    dataset.merge(output)
+    assert (output / "shards").is_dir() and not (output / "shards.tmp").exists()
