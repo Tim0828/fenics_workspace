@@ -53,6 +53,7 @@ class TrainConfig:
     weight_decay: float = 1e-4
     warmup_steps: int = 500
     gradient_clip: float = 1.0
+    max_skipped_batches: int = 10    # consecutive non-finite batches tolerated
     amp: bool = True                 # only takes effect on CUDA
     num_workers: int = 4
     flip: bool = True
@@ -146,7 +147,8 @@ def run_epoch(model, loader, config: TrainConfig, device, optimizer=None,
     model.train(training)
     use_amp = config.amp and device.type == "cuda"
     totals = {"loss": 0.0, "u": 0.0, "v": 0.0, "p": 0.0}
-    batches = 0
+    batches = counted = skipped = consecutive = 0
+    discard = False  # a batch of the current accumulation group was non-finite
     accumulate = config.accumulation_steps
     if training:
         optimizer.zero_grad(set_to_none=True)
@@ -158,27 +160,45 @@ def run_epoch(model, loader, config: TrainConfig, device, optimizer=None,
                 prediction = model(batch["inputs"], batch["reynolds"], batch["mask"])
             loss, parts = data_loss(prediction, batch["target"], batch["weight"],
                                     config.loss_epsilon, config.channel_weights)
-            if not torch.isfinite(loss):
-                raise FloatingPointError(f"Non-finite loss {loss.item()}")
+            # A non-finite loss (e.g. an fp16 overflow in the forward pass,
+            # which GradScaler does not cover) skips the batch's accumulation
+            # group; a run that keeps producing them stops.
+            finite = bool(torch.isfinite(loss))
+            if finite:
+                consecutive = 0
+            else:
+                skipped += 1
+                consecutive += 1
+                if not training or consecutive > config.max_skipped_batches:
+                    raise FloatingPointError(
+                        f"Non-finite loss {loss.item()} ({consecutive} in a row, "
+                        f"{skipped} in this epoch, batch {batches})")
+                discard = True
             if training:
                 # Average over the batches of the group; the last group of an
                 # epoch may be smaller, and it still steps.
                 group_start = batches - batches % accumulate
                 group_size = min(accumulate, len(loader) - group_start)
-                scaler.scale(loss / group_size).backward()
+                if finite and not discard:
+                    scaler.scale(loss / group_size).backward()
                 if batches + 1 == group_start + group_size:
-                    scaler.unscale_(optimizer)
-                    torch.nn.utils.clip_grad_norm_(model.parameters(),
-                                                   config.gradient_clip)
-                    scaler.step(optimizer)
-                    scaler.update()
+                    if discard:
+                        discard = False  # no update, but the schedule keeps count
+                    else:
+                        scaler.unscale_(optimizer)
+                        torch.nn.utils.clip_grad_norm_(model.parameters(),
+                                                       config.gradient_clip)
+                        scaler.step(optimizer)
+                        scaler.update()
                     scheduler.step()
                     optimizer.zero_grad(set_to_none=True)
-            totals["loss"] += loss.item()
-            for name, value in parts.items():
-                totals[name] += value.item()
+            if finite:
+                totals["loss"] += loss.item()
+                for name, value in parts.items():
+                    totals[name] += value.item()
+                counted += 1
             batches += 1
-    return {k: v / max(batches, 1) for k, v in totals.items()}
+    return {**{k: v / max(counted, 1) for k, v in totals.items()}, "skipped": skipped}
 
 
 def save_atomic(data: dict, path: Path):
@@ -299,9 +319,11 @@ def train(config: TrainConfig, resume: bool = False, log=print) -> Path:
         with open(run / "log.jsonl", "a") as handle:
             handle.write(json.dumps(row) + "\n")
         plot_log(run)
+        skipped = (f", {train_stats['skipped']} non-finite batches skipped"
+                   if train_stats["skipped"] else "")
         log(f"epoch {epoch}: train {train_stats['loss']:.4g}, "
             f"validation {validation_stats['loss']:.4g}"
-            f"{' (best)' if improved else ''}, {row['seconds']:.0f} s")
+            f"{' (best)' if improved else ''}, {row['seconds']:.0f} s{skipped}")
     train_set.close()
     validation_set.close()
     return run
