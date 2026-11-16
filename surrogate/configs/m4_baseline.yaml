@@ -8,8 +8,11 @@ run: runs/m4_baseline_v2
 train_split: train
 validation_split: validation
 epochs: 100
-batch_size: 4
-accumulation_steps: 1
+# Benchmark (Quadro RTX 4000, ~5.2 GB free): batch 4 needs 4.93 GB reserved
+# (+0.2 GB with --trace), too close to the limit; batch 2 x 2 gives the same
+# effective batch and optimizer steps at 4.57 GB.
+batch_size: 2
+accumulation_steps: 2
 learning_rate: 5.0e-4
 min_learning_rate: 1.0e-5
 weight_decay: 1.0e-4
