@@ -118,7 +118,7 @@ def main(argv=None):
     parser.add_argument("--run", type=Path, required=True)
     parser.add_argument("--splits", nargs="+", default=list(SPLITS))
     parser.add_argument("--checkpoint", default="best",
-                        choices=("best", "last", "nonfinite"))
+                        choices=("best", "last", "nonfinite", "before_nonfinite"))
     parser.add_argument("--device", default="auto")
     args = parser.parse_args(argv)
     evaluate(args.run, args.splits, args.device, args.checkpoint)

@@ -133,9 +133,29 @@ def test_tracer_records_steps_and_saves_the_first_non_finite_state(tmp_path):
     assert [r["batch"] for r in rows] == [0, 1, 2, 5]  # batches 3 and 4 skipped
     assert all(r["epoch"] == 12 and r["nonfinite_weights"] == 0 for r in rows)
     assert all(math.isfinite(r["grad_norm"]) and r["max_abs_weight"] > 0 for r in rows)
+    assert all(r["max_abs_change"] > 0 and r["learning_rate"] > 0 for r in rows[1:])
     snapshot = torch.load(tmp_path / "checkpoints" / "nonfinite.pt")
-    assert snapshot["batch"] == 3 and snapshot["epoch"] == 12  # first one only
-    assert set(snapshot) >= {"model", "optimizer", "samples"}
+    assert snapshot["batch"] == 3 and snapshot["epoch"] == 12  # first of the run
+    before = torch.load(tmp_path / "checkpoints" / "before_nonfinite.pt")
+    assert before["last_step"]["batch"] == 2  # state before the step of batch 2
+    changed = [k for k in before["model"]
+               if not torch.equal(before["model"][k], snapshot["model"][k])]
+    assert changed  # that step changed the weights
+
+
+def test_tracer_reports_non_finite_weights_wherever_they_are(tmp_path):
+    from surrogate.train import StepTracer
+    tracer = StepTracer(tmp_path)
+    torch.manual_seed(0)
+    model = UNet(MODEL)
+    optimizer = torch.optim.AdamW(model.parameters())
+    last = list(model.parameters())[-1]
+    with torch.no_grad():
+        last[0] = float("nan")  # in the last tensor: Python max would hide it
+    tracer.step(0, [0], 1.0, torch.tensor(1.0), 1.0, 1.0, model, optimizer, 1e-3)
+    row = tracer.last_row
+    assert row["nonfinite_weights"] == 1 and math.isnan(row["max_abs_weight"])
+    assert row["first_nonfinite_parameter"] == list(dict(model.named_parameters()))[-1]
 
 
 def test_traced_training_run(shards, tmp_path):

@@ -13,6 +13,7 @@ on CUDA only.
 from __future__ import annotations
 
 import argparse
+import copy
 import dataclasses
 import json
 import math
@@ -143,40 +144,73 @@ def to_device(batch: dict, device: torch.device) -> dict:
 class StepTracer:
     """Records every optimizer step to ``trace.jsonl`` (``train --trace``).
 
-    Per step: epoch, batch, samples, loss, gradient norm before clipping
-    (inf/NaN if the gradients overflowed), GradScaler scale before and after
-    the update (a decrease means the step was skipped), and after the step
-    the largest |weight| and the number of non-finite weights. At the first
-    non-finite loss it saves model and optimizer to
-    ``checkpoints/nonfinite.pt`` (for ``diagnose_nonfinite --checkpoint
-    nonfinite``), before the batch is skipped.
+    Per step (with accumulation: the last batch of the group): epoch, batch,
+    samples, loss, learning rate, gradient norm before clipping (inf/NaN if
+    the gradients overflowed), GradScaler scale before and after the update
+    (a decrease means the step was skipped), and after the step the largest
+    |weight|, the largest |change| of a weight, the largest Adam second
+    moment, the number of non-finite weights and the first parameter that
+    holds one.
+
+    It keeps a GPU copy of model and optimizer from before the latest step.
+    At the first non-finite loss of a run of them it saves the current
+    state to ``checkpoints/nonfinite.pt`` and the state before the last
+    step, i.e. before the step that broke the weights, to
+    ``checkpoints/before_nonfinite.pt`` (both readable with
+    ``diagnose_nonfinite --checkpoint ...``).
     """
 
     def __init__(self, run: Path):
         self.path = run / "trace.jsonl"
-        self.snapshot = run / "checkpoints" / "nonfinite.pt"
+        self.directory = run / "checkpoints"
         self.epoch = 0
-        self.saved = False
+        self.previous = None  # state before the latest step
+        self.last_row = None
+
+    @torch.no_grad()
+    def before_step(self, model, optimizer):
+        self.previous = {
+            "model": {k: v.detach().clone() for k, v in model.state_dict().items()},
+            "optimizer": copy.deepcopy(optimizer.state_dict()),
+            "epoch": self.epoch}
 
     @torch.no_grad()
     def step(self, batch: int, samples, loss: float, grad_norm, scale_before: float,
-             scale_after: float, model):
-        largest = max(p.abs().max().item() for p in model.parameters())
-        bad = sum(int((~torch.isfinite(p)).sum()) for p in model.parameters())
+             scale_after: float, model, optimizer, learning_rate: float):
+        names, params = zip(*model.named_parameters())
+        # Stacked reductions propagate NaN (Python's max would not) and need
+        # one synchronisation instead of one per tensor.
+        largest = torch.stack([p.abs().amax() for p in params]).amax()
+        bad_per = torch.stack([(~torch.isfinite(p)).sum() for p in params])
+        before = self.previous["model"] if self.previous else None
+        change = (torch.stack([(p - before[n]).abs().amax()
+                               for n, p in zip(names, params)]).amax()
+                  if before else torch.tensor(0.0))
+        moments = [s["exp_avg_sq"].amax() for s in optimizer.state.values()
+                   if "exp_avg_sq" in s]
+        moment = torch.stack(moments).amax() if moments else torch.tensor(0.0)
+        bad_list = bad_per.tolist()
+        first_bad = next((n for n, b in zip(names, bad_list) if b), None)
         row = {"epoch": self.epoch, "batch": batch, "samples": samples, "loss": loss,
-               "grad_norm": float(grad_norm), "scale_before": scale_before,
-               "scale_after": scale_after, "max_abs_weight": largest,
-               "nonfinite_weights": bad}
+               "learning_rate": learning_rate, "grad_norm": float(grad_norm),
+               "scale_before": scale_before, "scale_after": scale_after,
+               "max_abs_weight": largest.item(), "max_abs_change": change.item(),
+               "max_exp_avg_sq": moment.item(), "nonfinite_weights": int(sum(bad_list)),
+               "first_nonfinite_parameter": first_bad}
+        self.last_row = row
+        # NaN/Infinity are written as such (Python reads them back).
         with open(self.path, "a") as handle:
             handle.write(json.dumps(row) + "\n")
 
     def nonfinite(self, batch: int, samples, model, optimizer):
-        if self.saved:
-            return
-        self.saved = True
+        """Save the state now and before the last step (called at the first
+        non-finite loss of a run of them)."""
         save_atomic({"model": model.state_dict(), "optimizer": optimizer.state_dict(),
                      "epoch": self.epoch, "batch": batch, "samples": samples},
-                    self.snapshot)
+                    self.directory / "nonfinite.pt")
+        if self.previous is not None:
+            save_atomic({**self.previous, "last_step": self.last_row},
+                        self.directory / "before_nonfinite.pt")
 
 
 def run_epoch(model, loader, config: TrainConfig, device, optimizer=None,
@@ -213,19 +247,20 @@ def run_epoch(model, loader, config: TrainConfig, device, optimizer=None,
             finite = bool(torch.isfinite(loss))
             if finite and not discard:
                 consecutive = 0
-            samples = batch["index"].tolist() if "index" in batch else "?"
+            def samples():
+                return batch["index"].tolist() if "index" in batch else "?"
             if not finite:
-                if tracer is not None and training:
-                    tracer.nonfinite(batches, samples, model, optimizer)
                 skipped += 1
                 consecutive += 1
+                if tracer is not None and training and consecutive == 1:
+                    tracer.nonfinite(batches, samples(), model, optimizer)
                 limit = max(config.max_skipped_batches, 0.05 * len(loader))
                 if (not training or consecutive > config.max_skipped_batches
                         or skipped > limit):
                     raise FloatingPointError(
                         f"Non-finite loss {loss.item()} ({consecutive} in a row, "
-                        f"{skipped} in this epoch, batch {batches}, samples {samples})")
-                log(f"non-finite loss in batch {batches} (samples {samples}): "
+                        f"{skipped} in this epoch, batch {batches}, samples {samples()})")
+                log(f"non-finite loss in batch {batches} (samples {samples()}): "
                     "skipping its group")
                 discard = True
             if training:
@@ -243,11 +278,14 @@ def run_epoch(model, loader, config: TrainConfig, device, optimizer=None,
                         grad_norm = torch.nn.utils.clip_grad_norm_(
                             model.parameters(), config.gradient_clip)
                         scale_before = scaler.get_scale()
+                        if tracer is not None:
+                            tracer.before_step(model, optimizer)
                         scaler.step(optimizer)
                         scaler.update()
                         if tracer is not None:
-                            tracer.step(batches, samples, loss.item(), grad_norm,
-                                        scale_before, scaler.get_scale(), model)
+                            tracer.step(batches, samples(), loss.item(), grad_norm,
+                                        scale_before, scaler.get_scale(), model,
+                                        optimizer, scheduler.get_last_lr()[0])
                     scheduler.step()
                     optimizer.zero_grad(set_to_none=True)
             if finite:
