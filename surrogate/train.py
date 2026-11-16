@@ -43,13 +43,13 @@ warnings.filterwarnings("ignore", message="Detected call of `lr_scheduler.step\\
 @dataclass
 class TrainConfig:
     data: str = "data/v1"
-    run: str = "runs/m4_baseline"
+    run: str = "runs/m4_baseline_v2"
     train_split: str = "train"
     validation_split: str = "validation"
     epochs: int = 100
     batch_size: int = 4
     accumulation_steps: int = 1      # optimizer step every N batches
-    learning_rate: float = 1e-3
+    learning_rate: float = 5e-4
     min_learning_rate: float = 1e-5
     weight_decay: float = 1e-4
     warmup_steps: int = 500
@@ -147,7 +147,9 @@ class StepTracer:
     Per step (with accumulation: the last batch of the group): epoch, batch,
     samples, loss, learning rate, gradient norm before clipping (inf/NaN if
     the gradients overflowed), GradScaler scale before and after the update
-    (a decrease means the step was skipped), and after the step the largest
+    (a decrease means the step was skipped), the peak |activation| of the
+    residual stream in the step's forward passes (fp16 overflows at 65504;
+    needs ``attach``), and after the step the largest
     |weight|, the largest |change| of a weight, the largest Adam second
     moment, the number of non-finite weights and the first parameter that
     holds one.
@@ -166,6 +168,20 @@ class StepTracer:
         self.epoch = 0
         self.previous = None  # state before the latest step
         self.last_row = None
+        self.stream: list[torch.Tensor] = []  # peaks of the residual stream
+
+    def attach(self, model):
+        """Record the peak |output| of every residual block and sampling
+        convolution (the residual stream) between optimizer steps."""
+        from surrogate.model import ResidualBlock
+
+        def hook(module, inputs, output):
+            self.stream.append(output.detach().abs().amax().float())
+
+        for name, module in model.named_modules():
+            if isinstance(module, ResidualBlock) or name.startswith(("downsample.",
+                                                                     "upsample.")):
+                module.register_forward_hook(hook)
 
     @torch.no_grad()
     def before_step(self, model, optimizer):
@@ -189,13 +205,16 @@ class StepTracer:
         moments = [s["exp_avg_sq"].amax() for s in optimizer.state.values()
                    if "exp_avg_sq" in s]
         moment = torch.stack(moments).amax() if moments else torch.tensor(0.0)
+        stream = torch.stack(self.stream).amax() if self.stream else torch.tensor(0.0)
+        self.stream.clear()
         bad_list = bad_per.tolist()
         first_bad = next((n for n, b in zip(names, bad_list) if b), None)
         row = {"epoch": self.epoch, "batch": batch, "samples": samples, "loss": loss,
                "learning_rate": learning_rate, "grad_norm": float(grad_norm),
                "scale_before": scale_before, "scale_after": scale_after,
                "max_abs_weight": largest.item(), "max_abs_change": change.item(),
-               "max_exp_avg_sq": moment.item(), "nonfinite_weights": int(sum(bad_list)),
+               "max_exp_avg_sq": moment.item(), "max_stream": stream.item(),
+               "nonfinite_weights": int(sum(bad_list)),
                "first_nonfinite_parameter": first_bad}
         self.last_row = row
         # NaN/Infinity are written as such (Python reads them back).
@@ -392,6 +411,8 @@ def train(config: TrainConfig, resume: bool = False, log=print,
         f"{len(train_set)} training samples, epochs {start}..{config.epochs - 1}")
 
     tracer = StepTracer(run) if trace else None
+    if tracer is not None:
+        tracer.attach(model)
     for epoch in range(start, config.epochs):
         if tracer is not None:
             tracer.epoch = epoch

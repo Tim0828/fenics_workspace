@@ -168,3 +168,13 @@ def test_traced_training_run(shards, tmp_path):
     assert len(rows) == 2 * 4  # 8 samples (with flips), batch 2, 2 epochs
     assert [r["epoch"] for r in rows] == [0] * 4 + [1] * 4
     assert not (run / "checkpoints" / "nonfinite.pt").exists()
+
+
+def test_tracer_records_the_residual_stream_peak(shards, tmp_path):
+    import json
+    from surrogate.tests.test_train import tiny_config
+    from surrogate.train import train
+    run = train(tiny_config(shards, tmp_path / "run", epochs=1), log=lambda m: None,
+                trace=True)
+    rows = [json.loads(line) for line in (run / "trace.jsonl").read_text().splitlines()]
+    assert all(0 < r["max_stream"] < 1e3 for r in rows)

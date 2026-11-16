@@ -2,13 +2,15 @@
 # batch_size, accumulation_steps and model.checkpoint_levels are to be set
 # from `python -m surrogate.benchmark` on the training GPU (see README).
 data: data/v1
-run: runs/m4_baseline
+# The first run (runs/m4_baseline, lr 1e-3, no transition normalisation)
+# diverged in epoch 12: the residual stream overflowed fp16.
+run: runs/m4_baseline_v2
 train_split: train
 validation_split: validation
 epochs: 100
 batch_size: 4
 accumulation_steps: 1
-learning_rate: 1.0e-3
+learning_rate: 5.0e-4
 min_learning_rate: 1.0e-5
 weight_decay: 1.0e-4
 warmup_steps: 500
@@ -33,5 +35,6 @@ model:
   condition_features: 1
   condition_dim: 64
   checkpoint_levels: 2
+  normalise_transitions: true
 seed: 0
 device: auto

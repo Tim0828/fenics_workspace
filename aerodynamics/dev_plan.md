@@ -298,6 +298,13 @@ training with exact resume, evaluation against the M4 criteria, GPU
 benchmark). The exit criterion is checked after training on the
 workstation; see `surrogate/README.md`.
 
+**First training run (2026-11-16).** The first M4 run diverged in epoch 12:
+the residual stream of the U-Net is not normalised, so the skip gains
+multiplied through the levels and the stream grew ~100x within a few steps
+until fp16 overflowed (65504) and the loss became NaN. Fixed by GroupNorm on
+the stream at every level transition (`normalise_transitions`) and a lower
+peak learning rate (5e-4); training restarts in `runs/m4_baseline_v2`.
+
 **Training stages.**
 
 1. **Supervised:** labelled shapes only, data + BC loss, until the

@@ -73,3 +73,44 @@ def test_activation_checkpointing_gives_identical_results():
     assert torch.allclose(outputs[0][0], outputs[1][0], atol=1e-6)
     for name, grad in outputs[0][1].items():
         assert torch.allclose(grad, outputs[1][1][name], atol=1e-5), name
+
+
+def test_transition_normalisation_stops_compounding_stream_growth():
+    # Regression: in the first M4 run, small coordinated weight changes grew
+    # the residual stream ~100x until fp16 overflowed (65504). Scaling all
+    # skip and sampling convolutions by 4 shows the compounding: without the
+    # transition norms the peak grows by orders of magnitude, with them only
+    # by about the gain itself.
+    import dataclasses
+    base = UNetConfig(base_channels=8, channel_multipliers=(1, 2, 4, 8),
+                      blocks_per_level=2, condition_dim=8)
+
+    def peak(normalise, gain):
+        torch.manual_seed(0)
+        model = UNet(dataclasses.replace(base, normalise_transitions=normalise)).eval()
+        with torch.no_grad():
+            for name, p in model.named_parameters():
+                if name.endswith("skip.weight") or (
+                        name.startswith(("upsample", "downsample")) and name.endswith("weight")):
+                    p.mul_(gain)
+        peaks = []
+        for name, module in model.named_modules():
+            if name.startswith(("up.", "upsample", "downsample")) and name.count(".") <= 1:
+                module.register_forward_hook(
+                    lambda m, i, o: peaks.append(o.abs().max().item()))
+        with torch.no_grad():
+            model(torch.randn(1, 4, 32, 64), torch.zeros(1, 1), torch.ones(1, 32, 64))
+        return max(peaks)
+
+    growth_without = peak(False, 4.0) / peak(False, 1.0)
+    growth_with = peak(True, 4.0) / peak(True, 1.0)
+    assert growth_without > 1000
+    assert growth_with < 10
+
+
+def test_architecture_of_the_first_run_is_still_available():
+    import dataclasses
+    old = UNet(dataclasses.replace(SMALL, normalise_transitions=False))
+    new = UNet(SMALL)
+    assert not any("norms" in name for name, _ in old.named_parameters())
+    assert any("norms" in name for name, _ in new.named_parameters())

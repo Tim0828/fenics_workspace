@@ -58,7 +58,16 @@ Run from the repository root on the workstation, with the merged dataset in
    docker logs -f train-m4          # one line per epoch
    ```
 
-   Progress is also in `runs/m4_baseline/log.jsonl` and `loss.png`.
+   Progress is also in `runs/m4_baseline_v2/log.jsonl` and `loss.png`.
+
+   Add `--trace` to record every optimizer step in `trace.jsonl` (gradient
+   norm, GradScaler scale, learning rate, largest weight and weight change,
+   peak residual-stream activation) and to save the state before and after
+   the first non-finite loss. It costs a few percent of speed and ~0.2 GB of
+   GPU memory. A non-finite batch is skipped and logged; more than 10 in a
+   row, or more than 5 % of an epoch, stops the run. Inspect a saved state
+   with `python -m surrogate.diagnose_nonfinite --run <run> --checkpoint
+   nonfinite` (or `before_nonfinite`).
 
 3. **Resume** after an interruption (continues from `last.pt` with the same
    learning-rate schedule and shuffling):
@@ -76,10 +85,10 @@ Run from the repository root on the workstation, with the merged dataset in
    splits:
 
    ```bash
-   docker compose run --rm train python -m surrogate.evaluate --run runs/m4_baseline
+   docker compose run --rm train python -m surrogate.evaluate --run runs/m4_baseline_v2
    ```
 
-   This prints `runs/m4_baseline/EVALUATION.md`, including the M4 exit
+   This prints `runs/m4_baseline_v2/EVALUATION.md`, including the M4 exit
    criteria (mean over the test split): velocity L2 < 5 %, pressure L2
    < 10 %, drag error < 3 %.
 
