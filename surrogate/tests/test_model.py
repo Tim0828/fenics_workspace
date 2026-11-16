@@ -105,7 +105,7 @@ def test_transition_normalisation_stops_compounding_stream_growth():
     growth_without = peak(False, 4.0) / peak(False, 1.0)
     growth_with = peak(True, 4.0) / peak(True, 1.0)
     assert growth_without > 1000
-    assert growth_with < 10
+    assert growth_with < 2 * 4.0  # about the gain itself
 
 
 def test_architecture_of_the_first_run_is_still_available():

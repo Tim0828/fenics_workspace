@@ -72,6 +72,9 @@ class TrainConfig:
             data["weights"] = Weights(**data["weights"])
         if "model" in data:
             model = dict(data["model"])
+            # Configs saved before the transition norms existed describe the
+            # architecture without them (every config saved since has the key).
+            model.setdefault("normalise_transitions", False)
             if "channel_multipliers" in model:
                 model["channel_multipliers"] = tuple(model["channel_multipliers"])
             data["model"] = UNetConfig(**model)
@@ -169,19 +172,31 @@ class StepTracer:
         self.previous = None  # state before the latest step
         self.last_row = None
         self.stream: list[torch.Tensor] = []  # peaks of the residual stream
+        self.handles = []
 
     def attach(self, model):
         """Record the peak |output| of every residual block and sampling
-        convolution (the residual stream) between optimizer steps."""
+        convolution (the residual stream) in training forwards; validation
+        (eval mode) is ignored."""
         from surrogate.model import ResidualBlock
 
         def hook(module, inputs, output):
-            self.stream.append(output.detach().abs().amax().float())
+            if module.training:
+                self.stream.append(output.detach().abs().amax().float())
 
         for name, module in model.named_modules():
             if isinstance(module, ResidualBlock) or name.startswith(("downsample.",
                                                                      "upsample.")):
-                module.register_forward_hook(hook)
+                self.handles.append(module.register_forward_hook(hook))
+
+    def detach(self):
+        for handle in self.handles:
+            handle.remove()
+        self.handles.clear()
+
+    def discard(self):
+        """Forget the stream peaks of a skipped accumulation group."""
+        self.stream.clear()
 
     @torch.no_grad()
     def before_step(self, model, optimizer):
@@ -292,6 +307,8 @@ def run_epoch(model, loader, config: TrainConfig, device, optimizer=None,
                 if batches + 1 == group_start + group_size:
                     if discard:
                         discard = False  # no update, but the schedule keeps count
+                        if tracer is not None:
+                            tracer.discard()
                     else:
                         scaler.unscale_(optimizer)
                         grad_norm = torch.nn.utils.clip_grad_norm_(
@@ -446,6 +463,8 @@ def train(config: TrainConfig, resume: bool = False, log=print,
         log(f"epoch {epoch}: train {train_stats['loss']:.4g}, "
             f"validation {validation_stats['loss']:.4g}"
             f"{' (best)' if improved else ''}, {row['seconds']:.0f} s{skipped}")
+    if tracer is not None:
+        tracer.detach()
     train_set.close()
     validation_set.close()
     return run

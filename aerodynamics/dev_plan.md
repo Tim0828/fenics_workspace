@@ -304,6 +304,9 @@ multiplied through the levels and the stream grew ~100x within a few steps
 until fp16 overflowed (65504) and the loss became NaN. Fixed by GroupNorm on
 the stream at every level transition (`normalise_transitions`) and a lower
 peak learning rate (5e-4); training restarts in `runs/m4_baseline_v2`.
+Both changes were made at once, so a stable v2 run will not tell which of the
+two was necessary; the trace (`--trace`, `max_stream`) shows whether the
+stream stays bounded.
 
 **Training stages.**
 

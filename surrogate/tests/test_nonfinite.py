@@ -2,6 +2,7 @@
 an unattended run, unless it keeps happening or occurs in validation."""
 
 import math
+from pathlib import Path
 
 import pytest
 import torch
@@ -178,3 +179,34 @@ def test_tracer_records_the_residual_stream_peak(shards, tmp_path):
                 trace=True)
     rows = [json.loads(line) for line in (run / "trace.jsonl").read_text().splitlines()]
     assert all(0 < r["max_stream"] < 1e3 for r in rows)
+
+
+def test_stream_peaks_ignore_validation_and_skipped_groups():
+    from surrogate.train import StepTracer
+    tracer = StepTracer(Path("unused"))
+    torch.manual_seed(0)
+    model = UNet(MODEL)
+    tracer.attach(model)
+    inputs, reynolds, mask = torch.randn(1, 4, 16, 16), torch.zeros(1, 1), torch.ones(1, 16, 16)
+    model.eval()
+    with torch.no_grad():
+        model(inputs, reynolds, mask)
+    assert tracer.stream == []  # validation forward not recorded
+    model.train()
+    model(inputs, reynolds, mask)
+    assert tracer.stream
+    tracer.discard()
+    assert tracer.stream == []
+    tracer.detach()
+    model(inputs, reynolds, mask)
+    assert tracer.stream == []  # hooks removed
+
+
+def test_saved_configs_without_the_key_mean_the_old_architecture():
+    from surrogate.train import TrainConfig
+    old = TrainConfig.from_dict({"model": {"base_channels": 8}})
+    new = TrainConfig.from_dict({"model": {"base_channels": 8,
+                                           "normalise_transitions": True}})
+    assert old.model.normalise_transitions is False
+    assert new.model.normalise_transitions is True
+    assert TrainConfig().model.normalise_transitions is True
