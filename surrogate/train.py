@@ -140,8 +140,48 @@ def to_device(batch: dict, device: torch.device) -> dict:
             for k, v in batch.items()}
 
 
+class StepTracer:
+    """Records every optimizer step to ``trace.jsonl`` (``train --trace``).
+
+    Per step: epoch, batch, samples, loss, gradient norm before clipping
+    (inf/NaN if the gradients overflowed), GradScaler scale before and after
+    the update (a decrease means the step was skipped), and after the step
+    the largest |weight| and the number of non-finite weights. At the first
+    non-finite loss it saves model and optimizer to
+    ``checkpoints/nonfinite.pt`` (for ``diagnose_nonfinite --checkpoint
+    nonfinite``), before the batch is skipped.
+    """
+
+    def __init__(self, run: Path):
+        self.path = run / "trace.jsonl"
+        self.snapshot = run / "checkpoints" / "nonfinite.pt"
+        self.epoch = 0
+        self.saved = False
+
+    @torch.no_grad()
+    def step(self, batch: int, samples, loss: float, grad_norm, scale_before: float,
+             scale_after: float, model):
+        largest = max(p.abs().max().item() for p in model.parameters())
+        bad = sum(int((~torch.isfinite(p)).sum()) for p in model.parameters())
+        row = {"epoch": self.epoch, "batch": batch, "samples": samples, "loss": loss,
+               "grad_norm": float(grad_norm), "scale_before": scale_before,
+               "scale_after": scale_after, "max_abs_weight": largest,
+               "nonfinite_weights": bad}
+        with open(self.path, "a") as handle:
+            handle.write(json.dumps(row) + "\n")
+
+    def nonfinite(self, batch: int, samples, model, optimizer):
+        if self.saved:
+            return
+        self.saved = True
+        save_atomic({"model": model.state_dict(), "optimizer": optimizer.state_dict(),
+                     "epoch": self.epoch, "batch": batch, "samples": samples},
+                    self.snapshot)
+
+
 def run_epoch(model, loader, config: TrainConfig, device, optimizer=None,
-              scheduler=None, scaler=None, log=print) -> dict:
+              scheduler=None, scaler=None, log=print,
+              tracer: StepTracer | None = None) -> dict:
     """One pass over ``loader``; trains if ``optimizer`` is given.
 
     A non-finite training loss skips its accumulation group (logged with the
@@ -173,8 +213,10 @@ def run_epoch(model, loader, config: TrainConfig, device, optimizer=None,
             finite = bool(torch.isfinite(loss))
             if finite and not discard:
                 consecutive = 0
+            samples = batch["index"].tolist() if "index" in batch else "?"
             if not finite:
-                samples = batch["index"].tolist() if "index" in batch else "?"
+                if tracer is not None and training:
+                    tracer.nonfinite(batches, samples, model, optimizer)
                 skipped += 1
                 consecutive += 1
                 limit = max(config.max_skipped_batches, 0.05 * len(loader))
@@ -198,10 +240,14 @@ def run_epoch(model, loader, config: TrainConfig, device, optimizer=None,
                         discard = False  # no update, but the schedule keeps count
                     else:
                         scaler.unscale_(optimizer)
-                        torch.nn.utils.clip_grad_norm_(model.parameters(),
-                                                       config.gradient_clip)
+                        grad_norm = torch.nn.utils.clip_grad_norm_(
+                            model.parameters(), config.gradient_clip)
+                        scale_before = scaler.get_scale()
                         scaler.step(optimizer)
                         scaler.update()
+                        if tracer is not None:
+                            tracer.step(batches, samples, loss.item(), grad_norm,
+                                        scale_before, scaler.get_scale(), model)
                     scheduler.step()
                     optimizer.zero_grad(set_to_none=True)
             if finite:
@@ -242,7 +288,8 @@ def plot_log(run: Path):
     plt.close(fig)
 
 
-def train(config: TrainConfig, resume: bool = False, log=print) -> Path:
+def train(config: TrainConfig, resume: bool = False, log=print,
+          trace: bool = False) -> Path:
     run = Path(config.run)
     checkpoints = run / "checkpoints"
     if run.exists() and (checkpoints / "last.pt").exists() and not resume:
@@ -306,13 +353,16 @@ def train(config: TrainConfig, resume: bool = False, log=print) -> Path:
     log(f"{parameter_count(model):,} parameters on {device}; "
         f"{len(train_set)} training samples, epochs {start}..{config.epochs - 1}")
 
+    tracer = StepTracer(run) if trace else None
     for epoch in range(start, config.epochs):
+        if tracer is not None:
+            tracer.epoch = epoch
         # Shuffle order depends only on the epoch, so a resumed run matches an
         # uninterrupted one.
         train_loader.sampler.epoch = epoch
         started = time.perf_counter()
         train_stats = run_epoch(model, train_loader, config, device, optimizer,
-                                scheduler, scaler, log=log)
+                                scheduler, scaler, log=log, tracer=tracer)
         validation_stats = run_epoch(model, validation_loader, config, device)
         row = {"epoch": epoch, "train": train_stats, "validation": validation_stats,
                "learning_rate": scheduler.get_last_lr()[0],
@@ -353,13 +403,16 @@ def main(argv=None):
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--trace", action="store_true",
+                        help="record every optimizer step to trace.jsonl and save "
+                             "checkpoints/nonfinite.pt at the first non-finite loss")
     parser.add_argument("--run", help="override the run directory")
     parser.add_argument("--epochs", type=int, help="override the number of epochs")
     args = parser.parse_args(argv)
     if args.resume and args.epochs:
         parser.error("--epochs cannot be changed when resuming (the schedule depends on it)")
     overrides = {k: v for k, v in (("run", args.run), ("epochs", args.epochs)) if v}
-    train(load_config(args.config, overrides), resume=args.resume,
+    train(load_config(args.config, overrides), resume=args.resume, trace=args.trace,
           log=lambda message: print(message, flush=True))
 
 

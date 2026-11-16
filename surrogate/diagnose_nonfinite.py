@@ -135,7 +135,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--run", type=Path, required=True)
-    parser.add_argument("--checkpoint", default="last", choices=("best", "last"))
+    parser.add_argument("--checkpoint", default="last",
+                        choices=("best", "last", "nonfinite"))
     parser.add_argument("--split", default="train")
     parser.add_argument("--batch-size", type=int, default=1)
     parser.add_argument("--workers", type=int, default=0)

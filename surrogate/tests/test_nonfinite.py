@@ -118,3 +118,33 @@ def test_diagnostic_finds_the_first_non_finite_module(shards):
     assert {i for item in bad for i in item["indices"]} <= set(range(len(data)))
     assert len(bad) == 1 and bad[0]["first_module"] == "down.0.0.conv2"
     assert not math.isfinite(stats["down.0.0.conv2"]["max"])
+
+
+def test_tracer_records_steps_and_saves_the_first_non_finite_state(tmp_path):
+    from surrogate.train import StepTracer
+    (tmp_path / "checkpoints").mkdir()
+    tracer = StepTracer(tmp_path)
+    tracer.epoch = 12
+    config, model, optimizer, scheduler, scaler = setup(calls=[3, 4])
+    run_epoch(model, batches(6), config, torch.device("cpu"), optimizer, scheduler,
+              scaler, log=lambda m: None, tracer=tracer)
+    import json
+    rows = [json.loads(line) for line in (tmp_path / "trace.jsonl").read_text().splitlines()]
+    assert [r["batch"] for r in rows] == [0, 1, 2, 5]  # batches 3 and 4 skipped
+    assert all(r["epoch"] == 12 and r["nonfinite_weights"] == 0 for r in rows)
+    assert all(math.isfinite(r["grad_norm"]) and r["max_abs_weight"] > 0 for r in rows)
+    snapshot = torch.load(tmp_path / "checkpoints" / "nonfinite.pt")
+    assert snapshot["batch"] == 3 and snapshot["epoch"] == 12  # first one only
+    assert set(snapshot) >= {"model", "optimizer", "samples"}
+
+
+def test_traced_training_run(shards, tmp_path):
+    import json
+    from surrogate.tests.test_train import tiny_config
+    from surrogate.train import train
+    run = train(tiny_config(shards, tmp_path / "run", epochs=2), log=lambda m: None,
+                trace=True)
+    rows = [json.loads(line) for line in (run / "trace.jsonl").read_text().splitlines()]
+    assert len(rows) == 2 * 4  # 8 samples (with flips), batch 2, 2 epochs
+    assert [r["epoch"] for r in rows] == [0] * 4 + [1] * 4
+    assert not (run / "checkpoints" / "nonfinite.pt").exists()
